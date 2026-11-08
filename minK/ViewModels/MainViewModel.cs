@@ -352,6 +352,8 @@ public class MainViewModel : ViewModelBase
         DockedPreviewSurface = surface;
         DockedPreviewSurface.SurfaceReady += (_, _) =>
             Dispatcher.UIThread.Post(() => _ = RefreshPreviewImmediateAsync());
+        DockedPreviewSurface.WebMessageReceived += (_, msg) =>
+            Dispatcher.UIThread.Post(() => HandlePreviewWebMessage(msg));
     }
 
     public void AttachDetachedPreviewSurface(IWebSurface? surface)
@@ -361,6 +363,8 @@ public class MainViewModel : ViewModelBase
         {
             DetachedPreviewSurface.SurfaceReady += (_, _) =>
                 Dispatcher.UIThread.Post(() => _ = RefreshPreviewImmediateAsync());
+            DetachedPreviewSurface.WebMessageReceived += (_, msg) =>
+                Dispatcher.UIThread.Post(() => HandlePreviewWebMessage(msg));
         }
     }
 
@@ -962,6 +966,99 @@ public class MainViewModel : ViewModelBase
         catch
         {
             // Ignore malformed interop payload
+        }
+    }
+
+    private void HandlePreviewWebMessage(string rawJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("type", out var typeProp)) return;
+            string? type = typeProp.GetString();
+
+            if (type == "inspectInCode")
+            {
+                if (root.TryGetProperty("found", out var foundProp) && !foundProp.GetBoolean())
+                {
+                    return;
+                }
+
+                var target = new HtmlSourceLocator.InspectTarget();
+                if (root.TryGetProperty("tagName", out var tagProp))
+                {
+                    target.TagName = tagProp.GetString() ?? "";
+                }
+
+                if (root.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String)
+                {
+                    target.Id = idProp.GetString();
+                }
+
+                if (root.TryGetProperty("classes", out var classesProp) && classesProp.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var c in classesProp.EnumerateArray())
+                    {
+                        string? cls = c.GetString();
+                        if (!string.IsNullOrWhiteSpace(cls))
+                        {
+                            target.Classes.Add(cls);
+                        }
+                    }
+                }
+
+                if (root.TryGetProperty("attributes", out var attrsProp) && attrsProp.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var prop in attrsProp.EnumerateObject())
+                    {
+                        target.Attributes[prop.Name] = prop.Value.GetString() ?? "";
+                    }
+                }
+
+                if (root.TryGetProperty("textSnippet", out var textProp) && textProp.ValueKind == JsonValueKind.String)
+                {
+                    target.TextSnippet = textProp.GetString();
+                }
+
+                NavigateEditorToInspectedElement(target);
+            }
+        }
+        catch
+        {
+            // Ignore malformed preview message
+        }
+    }
+
+    public void NavigateEditorToInspectedElement(HtmlSourceLocator.InspectTarget target)
+    {
+        var targetTab = GetPreviewTargetTab();
+        if (targetTab == null) return;
+
+        if (ActiveTab != targetTab)
+        {
+            ActiveTab = targetTab;
+        }
+
+        var match = HtmlSourceLocator.FindBestMatch(targetTab.Content, target);
+        if (match.HasValue)
+        {
+            int line = match.Value.Line;
+            int col = match.Value.Column;
+
+            targetTab.CursorLine = line;
+            targetTab.CursorColumn = col;
+            OnPropertyChanged(nameof(CursorStatusText));
+
+            _ = SendToEditorAsync(new
+            {
+                type = "revealPosition",
+                tabId = targetTab.Id,
+                line = line,
+                column = col
+            });
+
+            EditorSurface?.Focus();
         }
     }
 

@@ -1028,6 +1028,16 @@
             case 'cancelWholeTurn':
               cancelWholeTurn(msg.tabId, msg.turnId, msg.snapshotBefore);
               break;
+
+            case 'revealPosition':
+              if (editor && msg.line) {
+                const line = Math.max(1, parseInt(msg.line, 10));
+                const column = Math.max(1, parseInt(msg.column || 1, 10));
+                editor.revealPositionInCenter({ lineNumber: line, column: column });
+                editor.setPosition({ lineNumber: line, column: column });
+                editor.focus();
+              }
+              break;
           }
         });
       }

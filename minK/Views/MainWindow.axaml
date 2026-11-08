@@ -375,7 +375,8 @@
                     <controls:PlatformWebView x:Name="DockedPreviewSurfaceControl"
                                               Grid.Row="1"
                                               AllowDefaultContextMenu="True"
-                                              AllowBrowserZoom="True" />
+                                              AllowBrowserZoom="True"
+                                              EnableInspectInCodeMenu="True" />
                 </Grid>
             </Border>
 

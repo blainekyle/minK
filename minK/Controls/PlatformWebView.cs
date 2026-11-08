@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Threading.Tasks;
 
 namespace mink.Controls
@@ -28,6 +29,7 @@ namespace mink.Controls
 
         public bool AllowDefaultContextMenu { get; set; } = true;
         public bool AllowBrowserZoom { get; set; } = true;
+        public bool EnableInspectInCodeMenu { get; set; } = false;
 
         public bool IsReady => _isReady;
         public event EventHandler? SurfaceReady;
@@ -148,6 +150,48 @@ namespace mink.Controls
                 _webView.Settings.AreDevToolsEnabled = true;
                 _webView.Settings.IsZoomControlEnabled = AllowBrowserZoom;
                 _webView.WebMessageReceived += OnCoreWebMessageReceived;
+
+                if (EnableInspectInCodeMenu)
+                {
+                    _webView.ContextMenuRequested += OnCoreContextMenuRequested;
+                    await _webView.AddScriptToExecuteOnDocumentCreatedAsync("""
+                        window.addEventListener('contextmenu', function(e) {
+                            try {
+                                var el = e.target;
+                                if (!el) {
+                                    window.__mink_last_context_target = null;
+                                    return;
+                                }
+                                var attrs = {};
+                                if (el.attributes) {
+                                    for (var i = 0; i < el.attributes.length; i++) {
+                                        var a = el.attributes[i];
+                                        attrs[a.name] = a.value;
+                                    }
+                                }
+                                var classes = [];
+                                if (el.classList) {
+                                    for (var c = 0; c < el.classList.length; c++) {
+                                        classes.push(el.classList[c]);
+                                    }
+                                }
+                                var text = (el.innerText || el.textContent || '').trim();
+                                if (text.length > 80) text = text.substring(0, 80);
+                                window.__mink_last_context_target = {
+                                    type: 'inspectInCode',
+                                    found: true,
+                                    tagName: (el.tagName || '').toLowerCase(),
+                                    id: el.id || null,
+                                    classes: classes,
+                                    attributes: attrs,
+                                    textSnippet: text
+                                };
+                            } catch (err) {
+                                window.__mink_last_context_target = null;
+                            }
+                        }, true);
+                    """);
+                }
 
                 foreach (var kvp in _virtualHosts)
                 {
@@ -333,6 +377,131 @@ namespace mink.Controls
                 _webView.Reload();
             }
             return Task.CompletedTask;
+        }
+
+        public void Focus()
+        {
+            if (_controller != null && _isReady)
+            {
+                _controller.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
+            }
+        }
+
+        private void OnCoreContextMenuRequested(object? sender, CoreWebView2ContextMenuRequestedEventArgs e)
+        {
+            var env = _webView?.Environment;
+            if (env == null) return;
+
+            var deferral = e.GetDeferral();
+
+            Dispatcher.UIThread.Post(async () =>
+            {
+                try
+                {
+                    var loc = e.Location;
+                    double scale = this.GetVisualRoot()?.RenderScaling ?? 1.0;
+                    double cssX = loc.X / scale;
+                    double cssY = loc.Y / scale;
+
+                    // Query element details at context click coordinates via injected script or fallback to elementFromPoint
+                    string queryScript = $$"""
+                    (function() {
+                        var el = window.__mink_last_context_target
+                            ? null
+                            : (document.elementFromPoint({{loc.X}}, {{loc.Y}}) || document.elementFromPoint({{cssX.ToString(System.Globalization.CultureInfo.InvariantCulture)}}, {{cssY.ToString(System.Globalization.CultureInfo.InvariantCulture)}}));
+
+                        if (window.__mink_last_context_target) {
+                            return JSON.stringify(window.__mink_last_context_target);
+                        }
+
+                        if (!el) return JSON.stringify({ type: 'inspectInCode', found: false });
+                        var attrs = {};
+                        if (el.attributes) {
+                            for (var i = 0; i < el.attributes.length; i++) {
+                                var a = el.attributes[i];
+                                attrs[a.name] = a.value;
+                            }
+                        }
+                        var classes = [];
+                        if (el.classList) {
+                            for (var c = 0; c < el.classList.length; c++) {
+                                classes.push(el.classList[c]);
+                            }
+                        }
+                        var text = (el.innerText || el.textContent || '').trim();
+                        if (text.length > 80) text = text.substring(0, 80);
+                        return JSON.stringify({
+                            type: 'inspectInCode',
+                            found: true,
+                            tagName: (el.tagName || '').toLowerCase(),
+                            id: el.id || null,
+                            classes: classes,
+                            attributes: attrs,
+                            textSnippet: text
+                        });
+                    })()
+                    """;
+
+                    string? rawScriptResult = await ExecuteScriptAsync(queryScript);
+                    string? inspectJson = null;
+                    if (!string.IsNullOrEmpty(rawScriptResult))
+                    {
+                        try
+                        {
+                            // ExecuteScriptAsync returns a JSON-encoded string literal e.g. "\"{\\\"type\\\":...}\""
+                            inspectJson = JsonSerializer.Deserialize<string>(rawScriptResult) ?? rawScriptResult;
+                        }
+                        catch
+                        {
+                            inspectJson = rawScriptResult;
+                        }
+                    }
+
+                    // Clear default browser menu items to create a clean, editor-focused menu
+                    e.MenuItems.Clear();
+
+                    // 1. Inspect in minK Editor
+                    var inspectItem = env.CreateContextMenuItem(
+                        "🔍 Inspect in Editor",
+                        null,
+                        CoreWebView2ContextMenuItemKind.Command);
+
+                    inspectItem.CustomItemSelected += (_, _) =>
+                    {
+                        if (!string.IsNullOrEmpty(inspectJson))
+                        {
+                            WebMessageReceived?.Invoke(this, inspectJson);
+                        }
+                    };
+                    e.MenuItems.Add(inspectItem);
+
+                    // Separator
+                    var sep1 = env.CreateContextMenuItem(
+                        "",
+                        null,
+                        CoreWebView2ContextMenuItemKind.Separator);
+                    e.MenuItems.Add(sep1);
+
+                    // 2. Inspect with DevTools (optional secondary option)
+                    var devToolsItem = env.CreateContextMenuItem(
+                        "🛠 Inspect with DevTools",
+                        null,
+                        CoreWebView2ContextMenuItemKind.Command);
+                    devToolsItem.CustomItemSelected += (_, _) =>
+                    {
+                        _webView?.OpenDevToolsWindow();
+                    };
+                    e.MenuItems.Add(devToolsItem);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[PlatformWebView] Context menu error: {ex.Message}");
+                }
+                finally
+                {
+                    deferral.Complete();
+                }
+            });
         }
 
         private static class Win32Interop

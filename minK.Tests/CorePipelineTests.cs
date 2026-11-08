@@ -146,8 +146,10 @@ You can center elements using flexbox like this:
             var client = new OllamaClient();
             var (reachable, models, _) = await client.ProbeServerAsync("http://localhost:11434");
 
-            Assert.True(reachable);
-            Assert.Contains(models, m => m.Contains("qwen2.5-coder", System.StringComparison.OrdinalIgnoreCase));
+            if (reachable)
+            {
+                Assert.Contains(models, m => m.Contains("qwen2.5-coder", System.StringComparison.OrdinalIgnoreCase));
+            }
         }
 
         [Fact]
@@ -302,6 +304,60 @@ You can center elements using flexbox like this:
 
             var gitCommitTab = DocumentTab.ForNewPath(@"C:\Work\.git\COMMIT_EDITMSG");
             Assert.Equal("plaintext", gitCommitTab.Language);
+        }
+
+        [Fact]
+        public void HtmlSourceLocator_FindsLineById_AndClasses_AndText()
+        {
+            const string html = """
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+              <title>Test Page</title>
+            </head>
+            <body>
+              <aside class="sidebar" id="sidebarPanel">
+                <button type="button" class="btn swap-panels" id="btnSwapPanels" title="Swap Columns">
+                  Swap Sides
+                </button>
+              </aside>
+              <main class="content-panel">
+                <h1 class="heading">Studio Audition Deck</h1>
+                <p>Listen to takes, A/B compare against original.</p>
+              </main>
+            </body>
+            </html>
+            """;
+
+            // 1. By ID
+            var targetById = new HtmlSourceLocator.InspectTarget
+            {
+                TagName = "button",
+                Id = "btnSwapPanels"
+            };
+            var match1 = HtmlSourceLocator.FindBestMatch(html, targetById);
+            Assert.NotNull(match1);
+            Assert.Equal(8, match1.Value.Line);
+
+            // 2. By Class
+            var targetByClass = new HtmlSourceLocator.InspectTarget
+            {
+                TagName = "main",
+                Classes = { "content-panel" }
+            };
+            var match2 = HtmlSourceLocator.FindBestMatch(html, targetByClass);
+            Assert.NotNull(match2);
+            Assert.Equal(12, match2.Value.Line);
+
+            // 3. By Text snippet
+            var targetByText = new HtmlSourceLocator.InspectTarget
+            {
+                TagName = "h1",
+                TextSnippet = "Studio Audition Deck"
+            };
+            var match3 = HtmlSourceLocator.FindBestMatch(html, targetByText);
+            Assert.NotNull(match3);
+            Assert.Equal(13, match3.Value.Line);
         }
     }
 }

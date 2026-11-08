@@ -73,6 +73,7 @@
         <controls:PlatformWebView x:Name="DetachedPreviewSurface"
                                   Grid.Row="1"
                                   AllowDefaultContextMenu="True"
-                                  AllowBrowserZoom="True" />
+                                  AllowBrowserZoom="True"
+                                  EnableInspectInCodeMenu="True" />
     </Grid>
 </Window>

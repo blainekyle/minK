@@ -24,6 +24,7 @@ Download the latest self-contained Windows installer from [**GitHub Releases**](
 - **Offline Monaco Engine**: Bundled 100% locally (`wwwroot/monaco`) with zero CDN calls. Includes HTML/XML auto-closing tags, CSS/SCSS/JS/TS/JSON workers, Markdown, YAML, and Python syntax highlighting.
 - **Detachable Chromium Live Preview**:
   - Toggle instantly between **⚡ Live Edits** (updates in real time as you type across HTML/CSS/JS tabs) and **💾 Last Saved State** (strictly reflects disk state on `Ctrl+S`).
+  - **Inspect in Editor**: Right-click any element in the preview pane (or floating preview window) and select **🔍 Inspect in Editor** to immediately jump to and focus that element's opening tag in the Monaco code editor. Secondary **🛠 Inspect with DevTools** remains directly accessible for in-depth Chromium debugging.
   - One-click **⧉ Detach** into an independent floating window for dual-monitor setups, and **↙ Dock** right back into the split workspace.
 - **Local & LAN Ollama Agent (Non-Blocking Background Pipeline)**:
   - Prefilled out of the box for `http://localhost:11434` (`qwen2.5-coder:7b`).
