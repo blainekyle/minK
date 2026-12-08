@@ -31,8 +31,10 @@ public class MainViewModel : ViewModelBase
 
     private bool _isExplorerVisible;
     private bool _isPreviewVisible = true;
+    private bool _userPreferredPreviewOpen = true;
     private bool _isPreviewDetached;
     private bool _isLivePreviewMode = true;
+    private bool _isPreviewDarkMode;
     private bool _isChatVisible = true;
 
     private string _chatInput = "";
@@ -83,13 +85,14 @@ public class MainViewModel : ViewModelBase
                 if (_activeTab != null)
                 {
                     _activeTab.PropertyChanged += OnActiveTabPropertyChanged;
-                    if (_activeTab.Language is "html" or "xml")
+                    if (_activeTab.Language == "html")
                     {
                         _lastHtmlTab = _activeTab;
                     }
                     _ = SyncActiveTabToMonacoAsync(_activeTab);
                 }
 
+                SyncPreviewVisibilityForActiveTab();
                 NotifyActiveTabComputedProperties();
                 _ = RefreshPreviewImmediateAsync();
             }
@@ -126,11 +129,38 @@ public class MainViewModel : ViewModelBase
             if (SetProperty(ref _isPreviewDetached, value))
             {
                 OnPropertyChanged(nameof(IsDockedPreviewVisible));
+                OnPropertyChanged(nameof(CanDetachPreview));
             }
         }
     }
 
     public bool IsDockedPreviewVisible => _isPreviewVisible && !_isPreviewDetached;
+    public bool CanPreviewActiveWorkspace => GetPreviewTargetTab() != null;
+    public bool CanDetachPreview => CanPreviewActiveWorkspace && !_isPreviewDetached;
+
+    public bool IsPreviewDarkMode
+    {
+        get => _isPreviewDarkMode;
+        set
+        {
+            if (SetProperty(ref _isPreviewDarkMode, value))
+            {
+                OnPropertyChanged(nameof(PreviewDarkModeButtonBg));
+                OnPropertyChanged(nameof(PreviewDarkModeButtonFg));
+                DockedPreviewSurface?.SetDefaultBackgroundColor(_isPreviewDarkMode);
+                DetachedPreviewSurface?.SetDefaultBackgroundColor(_isPreviewDarkMode);
+                _ = RefreshPreviewImmediateAsync();
+            }
+        }
+    }
+
+    public IBrush PreviewDarkModeButtonBg => _isPreviewDarkMode
+        ? SolidColorBrush.Parse("#0E639C")
+        : Brushes.Transparent;
+
+    public IBrush PreviewDarkModeButtonFg => _isPreviewDarkMode
+        ? Brushes.White
+        : SolidColorBrush.Parse("#CCCCCC");
 
     public bool IsLivePreviewMode
     {
@@ -261,8 +291,24 @@ public class MainViewModel : ViewModelBase
         ? $"✦ Qwen marked {_activeTab.PendingHunkCount} edit(s) — Hover any highlighted green/red line for individual edit controls"
         : "";
 
-    public string PreviewTargetTitle => GetPreviewTargetTab()?.Title ?? "No HTML tab";
+    public string PreviewTargetTitle => GetPreviewTargetTab()?.Title ?? "No Preview Target";
     public string ChatTargetLabel => _activeTab != null ? $"Active: {_activeTab.Title}" : "No active file";
+
+    public bool ActiveTabHasBase64 => (_activeTab?.Base64BlobCount ?? 0) > 0;
+    public bool ActiveTabAllBase64Collapsed =>
+        ActiveTabHasBase64 && (_activeTab!.Base64CollapsedCount >= _activeTab.Base64BlobCount);
+
+    public string Base64ToggleButtonText => !ActiveTabHasBase64
+        ? ""
+        : ActiveTabAllBase64Collapsed
+            ? $"▾ Expand Base64 ({_activeTab!.Base64BlobCount})"
+            : $"▸ Collapse Base64 ({_activeTab!.Base64BlobCount})";
+
+    public string Base64ToggleTooltipText => !ActiveTabHasBase64
+        ? ""
+        : ActiveTabAllBase64Collapsed
+            ? "Expand all inline base64 data embeds in active document"
+            : "Collapse all inline base64 data embeds after declaration + first 4 payload chars";
 
     // Commands
     public IRelayCommand NewFileCommand { get; }
@@ -274,11 +320,13 @@ public class MainViewModel : ViewModelBase
     public IRelayCommand<DocumentTab?> SelectTabCommand { get; }
     public IRelayCommand<ExplorerFileItem?> OpenExplorerFileCommand { get; }
     public IRelayCommand FormatDocumentCommand { get; }
+    public IRelayCommand ToggleAllBase64Command { get; }
     public IRelayCommand ToggleExplorerCommand { get; }
     public IRelayCommand TogglePreviewPaneCommand { get; }
     public IRelayCommand ToggleChatPaneCommand { get; }
     public IRelayCommand SetLivePreviewModeCommand { get; }
     public IRelayCommand SetSavedPreviewModeCommand { get; }
+    public IRelayCommand TogglePreviewDarkModeCommand { get; }
     public IAsyncRelayCommand RefreshPreviewCommand { get; }
     public IRelayCommand DetachPreviewCommand { get; }
     public IRelayCommand ToggleAgentEditModeCommand { get; }
@@ -299,6 +347,7 @@ public class MainViewModel : ViewModelBase
     {
         _settings = _settingsService.Load();
         _isLivePreviewMode = _settings.DefaultLivePreview;
+        _userPreferredPreviewOpen = _settings.ShowPreviewOnStartup;
         _isPreviewVisible = _settings.ShowPreviewOnStartup;
         _isChatVisible = _settings.ShowAgentOnStartup;
 
@@ -311,11 +360,13 @@ public class MainViewModel : ViewModelBase
         SelectTabCommand = new RelayCommand<DocumentTab?>(tab => { if (tab != null) ActiveTab = tab; });
         OpenExplorerFileCommand = new RelayCommand<ExplorerFileItem?>(item => { if (item != null) OpenFileFromPath(item.FullPath); });
         FormatDocumentCommand = new RelayCommand(() => _ = SendToEditorAsync(new { type = "formatDocument" }));
+        ToggleAllBase64Command = new RelayCommand(ToggleAllBase64InActiveTab);
         ToggleExplorerCommand = new RelayCommand(() => IsExplorerVisible = !IsExplorerVisible);
         TogglePreviewPaneCommand = new RelayCommand(TogglePreviewPane);
         ToggleChatPaneCommand = new RelayCommand(() => IsChatVisible = !IsChatVisible);
         SetLivePreviewModeCommand = new RelayCommand(() => IsLivePreviewMode = true);
         SetSavedPreviewModeCommand = new RelayCommand(() => IsLivePreviewMode = false);
+        TogglePreviewDarkModeCommand = new RelayCommand(() => IsPreviewDarkMode = !IsPreviewDarkMode);
         RefreshPreviewCommand = new AsyncRelayCommand(RefreshPreviewImmediateAsync);
         DetachPreviewCommand = new RelayCommand(DetachPreviewToWindow);
         ToggleAgentEditModeCommand = new RelayCommand(() => IsAgentEditMode = !IsAgentEditMode);
@@ -350,8 +401,13 @@ public class MainViewModel : ViewModelBase
     public void AttachDockedPreviewSurface(IWebSurface surface)
     {
         DockedPreviewSurface = surface;
+        DockedPreviewSurface.SetDefaultBackgroundColor(_isPreviewDarkMode);
         DockedPreviewSurface.SurfaceReady += (_, _) =>
-            Dispatcher.UIThread.Post(() => _ = RefreshPreviewImmediateAsync());
+            Dispatcher.UIThread.Post(() =>
+            {
+                DockedPreviewSurface.SetDefaultBackgroundColor(_isPreviewDarkMode);
+                _ = RefreshPreviewImmediateAsync();
+            });
         DockedPreviewSurface.WebMessageReceived += (_, msg) =>
             Dispatcher.UIThread.Post(() => HandlePreviewWebMessage(msg));
     }
@@ -361,8 +417,13 @@ public class MainViewModel : ViewModelBase
         DetachedPreviewSurface = surface;
         if (DetachedPreviewSurface != null)
         {
+            DetachedPreviewSurface.SetDefaultBackgroundColor(_isPreviewDarkMode);
             DetachedPreviewSurface.SurfaceReady += (_, _) =>
-                Dispatcher.UIThread.Post(() => _ = RefreshPreviewImmediateAsync());
+                Dispatcher.UIThread.Post(() =>
+                {
+                    DetachedPreviewSurface.SetDefaultBackgroundColor(_isPreviewDarkMode);
+                    _ = RefreshPreviewImmediateAsync();
+                });
             DetachedPreviewSurface.WebMessageReceived += (_, msg) =>
                 Dispatcher.UIThread.Post(() => HandlePreviewWebMessage(msg));
         }
@@ -372,8 +433,9 @@ public class MainViewModel : ViewModelBase
     {
         DetachedPreviewSurface = null;
         IsPreviewDetached = false;
-        IsPreviewVisible = dockBackToMain;
-        if (dockBackToMain)
+        _userPreferredPreviewOpen = dockBackToMain;
+        IsPreviewVisible = dockBackToMain && CanPreviewActiveWorkspace;
+        if (IsPreviewVisible)
         {
             _ = RefreshPreviewImmediateAsync();
         }
@@ -383,18 +445,46 @@ public class MainViewModel : ViewModelBase
     {
         if (IsPreviewDetached)
         {
+            _userPreferredPreviewOpen = false;
             RequestCloseDetachedPreviewWindow?.Invoke();
             return;
         }
-        IsPreviewVisible = !IsPreviewVisible;
+        if (!CanPreviewActiveWorkspace) return;
+        _userPreferredPreviewOpen = !IsPreviewVisible;
+        IsPreviewVisible = _userPreferredPreviewOpen;
     }
 
     private void DetachPreviewToWindow()
     {
-        if (IsPreviewDetached) return;
+        if (IsPreviewDetached || !CanPreviewActiveWorkspace) return;
+        _userPreferredPreviewOpen = true;
         IsPreviewVisible = true;
         IsPreviewDetached = true;
         RequestOpenDetachedPreviewWindow?.Invoke();
+    }
+
+    private void SyncPreviewVisibilityForActiveTab()
+    {
+        bool canPreview = CanPreviewActiveWorkspace;
+        OnPropertyChanged(nameof(CanPreviewActiveWorkspace));
+        OnPropertyChanged(nameof(CanDetachPreview));
+
+        if (!_isPreviewDetached)
+        {
+            IsPreviewVisible = canPreview && _userPreferredPreviewOpen;
+        }
+    }
+
+    private void ToggleAllBase64InActiveTab()
+    {
+        if (_activeTab == null || _activeTab.Base64BlobCount <= 0) return;
+        bool shouldCollapse = !ActiveTabAllBase64Collapsed;
+        _ = SendToEditorAsync(new
+        {
+            type = "toggleAllBase64",
+            tabId = _activeTab.Id,
+            collapse = shouldCollapse
+        });
     }
 
     private void CreateStarterWelcomeTab()
@@ -609,7 +699,10 @@ public class MainViewModel : ViewModelBase
             ".json", ".jsonc", ".webmanifest", ".py", ".pyw",
             ".md", ".markdown", ".svg", ".xml", ".yaml", ".yml",
             ".txt", ".ini", ".cfg", ".conf", ".toml", ".env",
-            ".sh", ".ps1", ".bat", ".cmd", ".sql", ".cs"
+            ".sh", ".ps1", ".bat", ".cmd", ".sql", ".cs",
+            ".c", ".h", ".cpp", ".cxx", ".cc", ".hpp", ".hxx",
+            ".rs", ".go", ".lua", ".java", ".kt", ".kts",
+            ".swift", ".dart", ".php", ".rb", ".wgsl", ".graphql", ".gql"
         };
 
         try
@@ -701,11 +794,12 @@ public class MainViewModel : ViewModelBase
         tab.MarkSaved(targetPath);
         _saveRevision++;
 
-        if (tab.Language is "html" or "xml")
+        if (tab.Language == "html")
         {
             _lastHtmlTab = tab;
         }
 
+        SyncPreviewVisibilityForActiveTab();
         NotifyActiveTabComputedProperties();
         await RefreshPreviewImmediateAsync();
     }
@@ -722,7 +816,7 @@ public class MainViewModel : ViewModelBase
 
         if (_lastHtmlTab == tab)
         {
-            _lastHtmlTab = Tabs.FirstOrDefault(t => t.Language is "html" or "xml");
+            _lastHtmlTab = Tabs.FirstOrDefault(t => t.Language == "html");
         }
 
         if (Tabs.Count == 0)
@@ -734,16 +828,23 @@ public class MainViewModel : ViewModelBase
             int nextIdx = Math.Clamp(idx - 1, 0, Tabs.Count - 1);
             ActiveTab = Tabs[nextIdx];
         }
+        else
+        {
+            SyncPreviewVisibilityForActiveTab();
+            NotifyActiveTabComputedProperties();
+            _ = RefreshPreviewImmediateAsync();
+        }
     }
 
     private void SetActiveLanguage(string? language)
     {
         if (_activeTab == null || string.IsNullOrWhiteSpace(language)) return;
         _activeTab.Language = language;
-        if (language is "html" or "xml")
+        if (language == "html")
         {
             _lastHtmlTab = _activeTab;
         }
+        SyncPreviewVisibilityForActiveTab();
         NotifyActiveTabComputedProperties();
         _ = SendToEditorAsync(new
         {
@@ -759,7 +860,9 @@ public class MainViewModel : ViewModelBase
         if (e.PropertyName is nameof(DocumentTab.IsDirty) or
             nameof(DocumentTab.Title) or
             nameof(DocumentTab.PendingHunkCount) or
-            nameof(DocumentTab.Language))
+            nameof(DocumentTab.Language) or
+            nameof(DocumentTab.Base64BlobCount) or
+            nameof(DocumentTab.Base64CollapsedCount))
         {
             NotifyActiveTabComputedProperties();
         }
@@ -775,6 +878,17 @@ public class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(ActiveTabDiffBannerText));
         OnPropertyChanged(nameof(PreviewTargetTitle));
         OnPropertyChanged(nameof(ChatTargetLabel));
+        OnPropertyChanged(nameof(CanPreviewActiveWorkspace));
+        OnPropertyChanged(nameof(CanDetachPreview));
+        NotifyBase64ComputedProperties();
+    }
+
+    private void NotifyBase64ComputedProperties()
+    {
+        OnPropertyChanged(nameof(ActiveTabHasBase64));
+        OnPropertyChanged(nameof(ActiveTabAllBase64Collapsed));
+        OnPropertyChanged(nameof(Base64ToggleButtonText));
+        OnPropertyChanged(nameof(Base64ToggleTooltipText));
     }
 
     private Task PushEditorSettingsAsync()
@@ -961,6 +1075,22 @@ public class MainViewModel : ViewModelBase
                     }
                     break;
                 }
+
+                case "base64StatsChanged":
+                {
+                    string? tabId = root.GetProperty("tabId").GetString();
+                    var tab = Tabs.FirstOrDefault(t => t.Id == tabId);
+                    if (tab != null)
+                    {
+                        tab.Base64BlobCount = root.GetProperty("totalCount").GetInt32();
+                        tab.Base64CollapsedCount = root.GetProperty("collapsedCount").GetInt32();
+                        if (tab == _activeTab)
+                        {
+                            NotifyBase64ComputedProperties();
+                        }
+                    }
+                    break;
+                }
             }
         }
         catch
@@ -1021,6 +1151,14 @@ public class MainViewModel : ViewModelBase
                     target.TextSnippet = textProp.GetString();
                 }
 
+                if (root.TryGetProperty("sourceLine", out var lineProp) &&
+                    lineProp.ValueKind == JsonValueKind.Number &&
+                    lineProp.TryGetInt32(out int srcLine) &&
+                    srcLine > 0)
+                {
+                    target.SourceLine = srcLine;
+                }
+
                 NavigateEditorToInspectedElement(target);
             }
         }
@@ -1066,15 +1204,23 @@ public class MainViewModel : ViewModelBase
 
     private DocumentTab? GetPreviewTargetTab()
     {
-        if (_activeTab != null && _activeTab.Language is "html" or "xml")
+        if (_activeTab == null) return null;
+
+        if (_activeTab.IsDirectlyPreviewable)
         {
             return _activeTab;
         }
-        if (_lastHtmlTab != null && Tabs.Contains(_lastHtmlTab))
+
+        if (_activeTab.IsWebCompanion)
         {
-            return _lastHtmlTab;
+            if (_lastHtmlTab != null && Tabs.Contains(_lastHtmlTab) && _lastHtmlTab.Language == "html")
+            {
+                return _lastHtmlTab;
+            }
+            return Tabs.FirstOrDefault(t => t.Language == "html");
         }
-        return Tabs.FirstOrDefault(t => t.Language is "html" or "xml");
+
+        return null;
     }
 
     private IWebSurface? GetActivePreviewSurface()
@@ -1112,48 +1258,100 @@ public class MainViewModel : ViewModelBase
         var surface = GetActivePreviewSurface();
         if (surface == null) return;
 
-        var htmlTab = GetPreviewTargetTab();
-        if (htmlTab == null)
+        surface.SetDefaultBackgroundColor(_isPreviewDarkMode);
+
+        var targetTab = GetPreviewTargetTab();
+        if (targetTab == null)
         {
             await surface.NavigateToStringAsync(BuildStatusCardHtml(
-                "No HTML Document Open",
-                "Open or switch to an .html file tab to preview it in Chromium."));
+                "No Previewable Document Open",
+                "Open or switch to an .html, .md, or .svg file tab to preview it in Chromium."));
             return;
         }
 
+        string? filePath = targetTab.FilePath;
+        string? assetDir = !string.IsNullOrEmpty(filePath) ? Path.GetDirectoryName(filePath) : null;
+        bool hasAssetDir = !string.IsNullOrEmpty(assetDir) && Directory.Exists(assetDir);
+        if (hasAssetDir)
+        {
+            surface.MapLocalFolder("mink.assets", assetDir!);
+        }
+
+        // 1. Markdown Document Preview (.md / .markdown)
+        if (targetTab.Language == "markdown")
+        {
+            if (_isLivePreviewMode)
+            {
+                string rawMd = targetTab.Content;
+                string title = targetTab.Title;
+                bool dark = _isPreviewDarkMode;
+                string mdHtml = await Task.Run(() =>
+                    MarkdownPreviewRenderer.RenderToHtml(rawMd, dark, hasAssetDir, title));
+                await surface.NavigateToStringAsync(mdHtml);
+            }
+            else
+            {
+                if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
+                {
+                    string title = targetTab.Title;
+                    bool dark = _isPreviewDarkMode;
+                    string mdHtml = await Task.Run(() =>
+                    {
+                        string diskMd = File.ReadAllText(filePath);
+                        return MarkdownPreviewRenderer.RenderToHtml(diskMd, dark, injectAssetBaseTag: true, title);
+                    });
+                    await surface.NavigateToStringAsync(mdHtml);
+                }
+                else if (!string.IsNullOrEmpty(targetTab.SavedContent))
+                {
+                    string savedMd = targetTab.SavedContent;
+                    string title = targetTab.Title;
+                    bool dark = _isPreviewDarkMode;
+                    string mdHtml = await Task.Run(() =>
+                        MarkdownPreviewRenderer.RenderToHtml(savedMd, dark, hasAssetDir, title));
+                    await surface.NavigateToStringAsync(mdHtml);
+                }
+                else
+                {
+                    await surface.NavigateToStringAsync(BuildStatusCardHtml(
+                        "No Saved State Yet",
+                        "This Markdown document has not been saved to disk. Press Ctrl+S to save, or toggle to ⚡ Live Edits."));
+                }
+            }
+            return;
+        }
+
+        // 2. HTML / SVG Document Preview
         if (_isLivePreviewMode)
         {
-            string rawHtml = htmlTab.Content;
-            string? filePath = htmlTab.FilePath;
+            string rawHtml = targetTab.Content;
+            bool dark = _isPreviewDarkMode;
             var siblingSnapshots = Tabs
-                .Where(s => s != htmlTab && !string.IsNullOrWhiteSpace(s.Title) && s.Language is "css" or "javascript")
+                .Where(s => s != targetTab && !string.IsNullOrWhiteSpace(s.Title) && s.Language is "css" or "javascript")
                 .Select(s => (s.Title, s.Language, s.Content))
                 .ToList();
 
-            string? assetDir = !string.IsNullOrEmpty(filePath) ? Path.GetDirectoryName(filePath) : null;
-            bool hasAssetDir = !string.IsNullOrEmpty(assetDir) && Directory.Exists(assetDir);
-            if (hasAssetDir)
-            {
-                surface.MapLocalFolder("mink.assets", assetDir!);
-            }
-
             string liveHtml = await Task.Run(() =>
-                BuildLivePreviewHtmlOffThread(rawHtml, siblingSnapshots, hasAssetDir));
+                BuildLivePreviewHtmlOffThread(rawHtml, siblingSnapshots, hasAssetDir, dark));
 
             await surface.NavigateToStringAsync(liveHtml);
         }
         else
         {
-            if (!string.IsNullOrEmpty(htmlTab.FilePath) && File.Exists(htmlTab.FilePath))
+            if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
             {
-                string dir = Path.GetDirectoryName(htmlTab.FilePath)!;
-                string fileName = Path.GetFileName(htmlTab.FilePath);
+                string dir = Path.GetDirectoryName(filePath)!;
+                string fileName = Path.GetFileName(filePath);
                 surface.MapLocalFolder("mink.saved", dir);
                 await surface.NavigateAsync($"https://mink.saved/{Uri.EscapeDataString(fileName)}?rev={_saveRevision}");
             }
-            else if (!string.IsNullOrEmpty(htmlTab.SavedContent))
+            else if (!string.IsNullOrEmpty(targetTab.SavedContent))
             {
-                await surface.NavigateToStringAsync(htmlTab.SavedContent);
+                string saved = targetTab.SavedContent;
+                bool dark = _isPreviewDarkMode;
+                string renderedSaved = await Task.Run(() =>
+                    BuildLivePreviewHtmlOffThread(saved, new List<(string, string, string)>(), hasAssetDir, dark));
+                await surface.NavigateToStringAsync(renderedSaved);
             }
             else
             {
@@ -1167,7 +1365,8 @@ public class MainViewModel : ViewModelBase
     private static string BuildLivePreviewHtmlOffThread(
         string html,
         List<(string Title, string Language, string Content)> siblings,
-        bool injectAssetBaseTag)
+        bool injectAssetBaseTag,
+        bool isDarkMode = false)
     {
         foreach (var sibling in siblings)
         {
@@ -1197,17 +1396,26 @@ public class MainViewModel : ViewModelBase
             }
         }
 
+        string extraHeadInjection = "";
         if (injectAssetBaseTag && !html.Contains("<base ", StringComparison.OrdinalIgnoreCase))
         {
-            const string baseTag = "<base href=\"https://mink.assets/\" />";
+            extraHeadInjection += "\n  <base href=\"https://mink.assets/\" />";
+        }
+        if (isDarkMode)
+        {
+            extraHeadInjection += "\n  <style id=\"__mink_dark_canvas\">:where(:root){color-scheme:dark;background-color:#1e1e1e;color:#e2e8f0;}</style>";
+        }
+
+        if (!string.IsNullOrEmpty(extraHeadInjection))
+        {
             int headIdx = html.IndexOf("<head>", StringComparison.OrdinalIgnoreCase);
             if (headIdx >= 0)
             {
-                html = html.Insert(headIdx + "<head>".Length, "\n  " + baseTag);
+                html = html.Insert(headIdx + "<head>".Length, extraHeadInjection);
             }
             else
             {
-                html = baseTag + "\n" + html;
+                html = extraHeadInjection.TrimStart() + "\n" + html;
             }
         }
 

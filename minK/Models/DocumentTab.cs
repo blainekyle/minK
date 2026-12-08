@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using System;
 using System.IO;
+using System.Text.RegularExpressions;
 
 namespace mink.Models
 {
@@ -16,6 +17,12 @@ namespace mink.Models
         private string? _activeTurnId;
         private int _cursorLine = 1;
         private int _cursorColumn = 1;
+        private int _base64BlobCount;
+        private int _base64CollapsedCount;
+
+        private static readonly Regex Base64DataUriRegex = new(
+            @"data:(?:[a-zA-Z0-9.+\-\/]+(?:;[a-zA-Z0-9\-=+.]+)*)?;base64,[A-Za-z0-9+\/=_-]{9,}",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         public string Id { get; } = Guid.NewGuid().ToString("N");
 
@@ -94,6 +101,18 @@ namespace mink.Models
             "ini" => "Config / INI",
             "sql" => "SQL",
             "csharp" => "C#",
+            "cpp" => "C / C++",
+            "rust" => "Rust",
+            "go" => "Go",
+            "lua" => "Lua",
+            "java" => "Java",
+            "kotlin" => "Kotlin",
+            "swift" => "Swift",
+            "dart" => "Dart",
+            "php" => "PHP",
+            "ruby" => "Ruby",
+            "wgsl" => "WGSL",
+            "graphql" => "GraphQL",
             "dockerfile" => "Dockerfile",
             _ => "Plain Text"
         };
@@ -142,6 +161,34 @@ namespace mink.Models
             set => SetProperty(ref _cursorColumn, value);
         }
 
+        public int Base64BlobCount
+        {
+            get => _base64BlobCount;
+            set => SetProperty(ref _base64BlobCount, value);
+        }
+
+        public int Base64CollapsedCount
+        {
+            get => _base64CollapsedCount;
+            set => SetProperty(ref _base64CollapsedCount, value);
+        }
+
+        public bool IsDirectlyPreviewable =>
+            _language is "html" or "markdown" ||
+            (_language == "xml" && _title.EndsWith(".svg", StringComparison.OrdinalIgnoreCase));
+
+        public bool IsWebCompanion =>
+            _language is "css" or "scss" or "less" or "javascript" or "typescript";
+
+        public static int CountBase64Embeds(string? text)
+        {
+            if (string.IsNullOrEmpty(text) || text.IndexOf(";base64,", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                return 0;
+            }
+            return Base64DataUriRegex.Matches(text).Count;
+        }
+
         public static DocumentTab FromDisk(string filePath)
         {
             using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -157,6 +204,7 @@ namespace mink.Models
                 _isDirty = false
             };
             tab.DetectLanguage(filePath);
+            tab._base64BlobCount = CountBase64Embeds(text);
             return tab;
         }
 
@@ -215,6 +263,18 @@ namespace mink.Models
                 ".ini" or ".cfg" or ".conf" or ".toml" or ".env" or ".editorconfig" => "ini",
                 ".sql" => "sql",
                 ".cs" => "csharp",
+                ".c" or ".h" or ".cpp" or ".cxx" or ".cc" or ".hpp" or ".hxx" => "cpp",
+                ".rs" => "rust",
+                ".go" => "go",
+                ".lua" => "lua",
+                ".java" => "java",
+                ".kt" or ".kts" => "kotlin",
+                ".swift" => "swift",
+                ".dart" => "dart",
+                ".php" => "php",
+                ".rb" => "ruby",
+                ".wgsl" => "wgsl",
+                ".graphql" or ".gql" => "graphql",
                 _ => "plaintext"
             };
         }

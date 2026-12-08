@@ -54,6 +54,19 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- Preview Dark Mode Toggle -->
+                    <Border Background="#1E1E1E" BorderBrush="#3C3C3C" BorderThickness="1" CornerRadius="4" Padding="2">
+                        <Button Content="🌙 Dark"
+                                ToolTip.Tip="Toggle Dark Mode for undefined page backgrounds &amp; Markdown preview (Default: standard white browser canvas)"
+                                Command="{Binding TogglePreviewDarkModeCommand}"
+                                Background="{Binding PreviewDarkModeButtonBg}"
+                                Foreground="{Binding PreviewDarkModeButtonFg}"
+                                BorderThickness="0"
+                                Padding="8,3"
+                                FontSize="11.5"
+                                CornerRadius="3" />
+                    </Border>
+
                     <Button Classes="toolbar-btn"
                             Content="↻ Refresh"
                             ToolTip.Tip="Reload Chromium Preview"

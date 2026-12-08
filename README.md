@@ -15,16 +15,21 @@
 
 Download the latest self-contained Windows installer from [**GitHub Releases**](https://github.com/blainekyle/minK/releases/latest):
 
-- **[`minK-Setup-1.0.0-win-x64.exe`](https://github.com/blainekyle/minK/releases/download/v1.0.0/minK-Setup-1.0.0-win-x64.exe)** — Self-contained `.NET 8` + `Avalonia` + offline `Monaco` package (no admin rights required for per-user install). Includes optional `"Open with minK"` Explorer context menus, Windows Default Apps registration, and the `mink` CLI shim on `PATH`.
+- **[`minK-Setup-1.1.0-win-x64.exe`](https://github.com/blainekyle/minK/releases/download/v1.1.0/minK-Setup-1.1.0-win-x64.exe)** — Self-contained `.NET 8` + `Avalonia` + offline `Monaco` package (no admin rights required for per-user install). Includes optional `"Open with minK"` Explorer context menus, Windows Default Apps registration, and the `mink` CLI shim on `PATH`.
 
 ---
 ## Key Features
 
 - **Classic Layout**: Multi-tab file editing, colored line numbers, bracket-pair colorization, and dark styling built on **Avalonia UI (.NET 8)**.
-- **Offline Monaco Engine**: Bundled 100% locally (`wwwroot/monaco`) with zero CDN calls. Includes HTML/XML auto-closing tags, CSS/SCSS/JS/TS/JSON workers, Markdown, YAML, and Python syntax highlighting.
-- **Detachable Chromium Live Preview**:
-  - Toggle instantly between **⚡ Live Edits** (updates in real time as you type across HTML/CSS/JS tabs) and **💾 Last Saved State** (strictly reflects disk state on `Ctrl+S`).
-  - **Inspect in Editor**: Right-click any element in the preview pane (or floating preview window) and select **🔍 Inspect in Editor** to immediately jump to and focus that element's opening tag in the Monaco code editor. Secondary **🛠 Inspect with DevTools** remains directly accessible for in-depth Chromium debugging.
+- **Offline Monaco Engine**: Bundled 100% locally (`wwwroot/monaco`) with zero CDN calls. Includes HTML/XML auto-closing tags, CSS/SCSS/JS/TS/JSON workers, Markdown, YAML, Python, Rust, C/C++, C#, Go, Lua, Kotlin, Swift, Dart, WGSL, SQL, and more.
+- **Collapsible Base64 Data Embeds**:
+  - Inline `data:...;base64,...` blobs display a dedicated amber folding caret (`▾` / `▸`) in the editor gutter and collapse right after the declaration + first 4 payload characters (`data:image/webp;base64,UklG…`) without dirtying the file or breaking Live Preview, Save, or Copy/Paste.
+  - A dynamic **`▸ Collapse Base64 (N)`** / **`▾ Expand Base64 (N)`** button automatically appears in the top toolbar whenever the active document contains base64 embeds.
+- **Detachable HTML, Markdown & SVG Live Preview**:
+  - Toggle instantly between **⚡ Live Edits** (updates in real time as you type across HTML/CSS/JS and GitHub-Flavored Markdown `.md` tabs) and **💾 Last Saved State** (strictly reflects disk state on `Ctrl+S`).
+  - **Smart Context Auto-Hide**: Automatically hides the preview pane when editing non-previewable code/config files (`.py`, `.rs`, `.cs`, `.json`, `.yaml`, etc.) and restores it when switching back to `.html`, `.md`, or `.svg` documents.
+  - **Browser-Accurate White Canvas & `🌙 Dark` Toggle**: Renders undefined page backgrounds on a standard plain white browser canvas by default, with a one-click **`🌙 Dark`** toggle next to `⚡ Live` for dark-mode page & Markdown previewing.
+  - **Inspect in Editor**: Right-click any element in the HTML or Markdown preview pane (or floating preview window) and select **🔍 Inspect in Editor** to immediately jump to and focus that element's source line in the Monaco code editor. Secondary **🛠 Inspect with DevTools** remains directly accessible for in-depth Chromium debugging.
   - One-click **⧉ Detach** into an independent floating window for dual-monitor setups, and **↙ Dock** right back into the split workspace.
 - **Local & LAN Ollama Agent (Non-Blocking Background Pipeline)**:
   - Prefilled out of the box for `http://localhost:11434` (`qwen2.5-coder:7b`).
@@ -86,7 +91,7 @@ To connect `minK` to an Ollama server running on another machine on your local n
 - **UI, Core & IPC**: Pure `.NET 8` + `Avalonia UI 11` (`Skia` rendering), `DiffPlex`, background Ollama streaming, and `System.IO.Pipes` single-instance IPC under the `mink` namespace—all cross-platform out of the box.
 - **Web Renderer Abstraction ([`IWebSurface`](minK/Controls/IWebSurface.cs))**:
   - **Windows (`win-x64`)**: Complete out of the box via `WebView2` in [`PlatformWebView.cs`](minK/Controls/PlatformWebView.cs).
-  - **Linux & macOS**: The solution compiles natively via the `.NET 8` SDK. To enable the embedded Monaco surface and live HTML preview pane on non-Windows targets, implement an `OperatingSystem.IsLinux()` (`WebKitGTK` / `CEF`) or `OperatingSystem.IsMacOS()` (`WKWebView`) host branch inside [`PlatformWebView.cs`](minK/Controls/PlatformWebView.cs) fulfilling the 6-method [`IWebSurface`](minK/Controls/IWebSurface.cs) interface, and bridge `postToHost` / `message` events in [`wwwroot/monaco/index.html`](minK/wwwroot/monaco/index.html) (`window.webkit.messageHandlers`).
+  - **Linux & macOS**: The solution compiles natively via the `.NET 8` SDK. To enable the embedded Monaco surface and live HTML/Markdown preview pane on non-Windows targets, implement an `OperatingSystem.IsLinux()` (`WebKitGTK` / `CEF`) or `OperatingSystem.IsMacOS()` (`WKWebView`) host branch inside [`PlatformWebView.cs`](minK/Controls/PlatformWebView.cs) fulfilling the [`IWebSurface`](minK/Controls/IWebSurface.cs) interface, and bridge `postToHost` / `message` events in [`wwwroot/monaco/index.html`](minK/wwwroot/monaco/index.html) (`window.webkit.messageHandlers`).
 
 ---
 
@@ -104,7 +109,7 @@ dotnet build -c Release
 # Publish standalone win-x64 folder
 dotnet publish minK/minK.csproj -c Release -r win-x64 --self-contained true -o dist/win-x64
 
-# Compile the Windows Setup package (dist\minK-Setup-1.0.0-win-x64.exe)
+# Compile the Windows Setup package (dist\minK-Setup-1.1.0-win-x64.exe)
 # Requires Inno Setup 6: winget install --id JRSoftware.InnoSetup -e --scope user
 .\installer\build-installer.ps1
 ```
@@ -208,9 +213,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
   <key>CFBundleIdentifier</key>
   <string>dev.mink.editor</string>
   <key>CFBundleVersion</key>
-  <string>1.0.0</string>
+  <string>1.1.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
+  <string>1.1.0</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>

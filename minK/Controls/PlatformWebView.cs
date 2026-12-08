@@ -30,6 +30,7 @@ namespace mink.Controls
         public bool AllowDefaultContextMenu { get; set; } = true;
         public bool AllowBrowserZoom { get; set; } = true;
         public bool EnableInspectInCodeMenu { get; set; } = false;
+        public bool UseDarkCanvas { get; set; } = false;
 
         public bool IsReady => _isReady;
         public event EventHandler? SurfaceReady;
@@ -102,6 +103,7 @@ namespace mink.Controls
                 if (_webView != null)
                 {
                     _webView.WebMessageReceived -= OnCoreWebMessageReceived;
+                    _webView.NavigationCompleted -= OnCoreNavigationCompleted;
                     _webView = null;
                 }
 
@@ -142,7 +144,9 @@ namespace mink.Controls
                 }
 
                 _controller = controller;
-                _controller.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 30, 30, 30);
+                _controller.DefaultBackgroundColor = UseDarkCanvas
+                    ? System.Drawing.Color.FromArgb(255, 30, 30, 30)
+                    : System.Drawing.Color.White;
 
                 _webView = _controller.CoreWebView2;
                 _webView.Settings.AreDefaultContextMenusEnabled = AllowDefaultContextMenu;
@@ -150,6 +154,7 @@ namespace mink.Controls
                 _webView.Settings.AreDevToolsEnabled = true;
                 _webView.Settings.IsZoomControlEnabled = AllowBrowserZoom;
                 _webView.WebMessageReceived += OnCoreWebMessageReceived;
+                _webView.NavigationCompleted += OnCoreNavigationCompleted;
 
                 if (EnableInspectInCodeMenu)
                 {
@@ -175,6 +180,14 @@ namespace mink.Controls
                                         classes.push(el.classList[c]);
                                     }
                                 }
+                                var sourceLine = null;
+                                if (el.closest) {
+                                    var lineHost = el.closest('[data-source-line]');
+                                    if (lineHost) {
+                                        var parsed = parseInt(lineHost.getAttribute('data-source-line'), 10);
+                                        if (!isNaN(parsed) && parsed > 0) sourceLine = parsed;
+                                    }
+                                }
                                 var text = (el.innerText || el.textContent || '').trim();
                                 if (text.length > 80) text = text.substring(0, 80);
                                 window.__mink_last_context_target = {
@@ -184,7 +197,8 @@ namespace mink.Controls
                                     id: el.id || null,
                                     classes: classes,
                                     attributes: attrs,
-                                    textSnippet: text
+                                    textSnippet: text,
+                                    sourceLine: sourceLine
                                 };
                             } catch (err) {
                                 window.__mink_last_context_target = null;
@@ -379,6 +393,55 @@ namespace mink.Controls
             return Task.CompletedTask;
         }
 
+        public void SetDefaultBackgroundColor(bool darkCanvas)
+        {
+            UseDarkCanvas = darkCanvas;
+            if (_controller != null && !_isDestroyed)
+            {
+                _controller.DefaultBackgroundColor = darkCanvas
+                    ? System.Drawing.Color.FromArgb(255, 30, 30, 30)
+                    : System.Drawing.Color.White;
+            }
+
+            if (EnableInspectInCodeMenu && _isReady && _webView != null)
+            {
+                _ = ApplyDarkSchemeOverrideToDocumentAsync(darkCanvas);
+            }
+        }
+
+        private void OnCoreNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+        {
+            if (EnableInspectInCodeMenu && UseDarkCanvas && _isReady && _webView != null)
+            {
+                _ = ApplyDarkSchemeOverrideToDocumentAsync(true);
+            }
+        }
+
+        private Task ApplyDarkSchemeOverrideToDocumentAsync(bool enableDark)
+        {
+            if (_webView == null || !_isReady) return Task.CompletedTask;
+
+            string script = enableDark
+                ? """
+                  (function() {
+                      if (!document.getElementById('__mink_dark_canvas')) {
+                          var st = document.createElement('style');
+                          st.id = '__mink_dark_canvas';
+                          st.textContent = ':where(:root){color-scheme:dark;background-color:#1e1e1e;color:#e2e8f0;}';
+                          (document.head || document.documentElement).prepend(st);
+                      }
+                  })();
+                  """
+                : """
+                  (function() {
+                      var st = document.getElementById('__mink_dark_canvas');
+                      if (st) st.remove();
+                  })();
+                  """;
+
+            return _webView.ExecuteScriptAsync(script);
+        }
+
         public void Focus()
         {
             if (_controller != null && _isReady)
@@ -428,6 +491,14 @@ namespace mink.Controls
                                 classes.push(el.classList[c]);
                             }
                         }
+                        var sourceLine = null;
+                        if (el.closest) {
+                            var lineHost = el.closest('[data-source-line]');
+                            if (lineHost) {
+                                var parsed = parseInt(lineHost.getAttribute('data-source-line'), 10);
+                                if (!isNaN(parsed) && parsed > 0) sourceLine = parsed;
+                            }
+                        }
                         var text = (el.innerText || el.textContent || '').trim();
                         if (text.length > 80) text = text.substring(0, 80);
                         return JSON.stringify({
@@ -437,7 +508,8 @@ namespace mink.Controls
                             id: el.id || null,
                             classes: classes,
                             attributes: attrs,
-                            textSnippet: text
+                            textSnippet: text,
+                            sourceLine: sourceLine
                         });
                     })()
                     """;

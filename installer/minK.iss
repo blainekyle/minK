@@ -4,7 +4,7 @@
 
 #define MyAppName "minK"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.1.0"
 #endif
 #define MyAppPublisher "minK"
 #define MyAppExeName "minK.exe"
@@ -185,6 +185,20 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 #define Ext ".sql"
 #emit RegisterSupportedExtension
 #define Ext ".cs"
+#emit RegisterSupportedExtension
+#define Ext ".c"
+#emit RegisterSupportedExtension
+#define Ext ".cpp"
+#emit RegisterSupportedExtension
+#define Ext ".h"
+#emit RegisterSupportedExtension
+#define Ext ".hpp"
+#emit RegisterSupportedExtension
+#define Ext ".rs"
+#emit RegisterSupportedExtension
+#define Ext ".go"
+#emit RegisterSupportedExtension
+#define Ext ".lua"
 #emit RegisterSupportedExtension
 #define Ext ".txt"
 #emit RegisterSupportedExtension

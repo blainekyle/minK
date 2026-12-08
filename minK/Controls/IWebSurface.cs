@@ -19,6 +19,7 @@ namespace mink.Controls
         Task PostJsonMessageAsync(string jsonPayload);
         Task<string?> ExecuteScriptAsync(string javascript);
         Task ReloadAsync();
+        void SetDefaultBackgroundColor(bool darkCanvas);
         void Focus();
     }
 }

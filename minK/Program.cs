@@ -26,14 +26,14 @@ sealed class Program
         if (args.Any(a => a is "--version" or "-v"))
         {
             if (OperatingSystem.IsWindows()) AttachConsole(ATTACH_PARENT_PROCESS);
-            Console.WriteLine("minK 1.0.0");
+            Console.WriteLine("minK 1.1.0");
             return 0;
         }
 
         if (args.Any(a => a is "--help" or "-h"))
         {
             if (OperatingSystem.IsWindows()) AttachConsole(ATTACH_PARENT_PROCESS);
-            Console.WriteLine("minK 1.0.0");
+            Console.WriteLine("minK 1.1.0");
             Console.WriteLine();
             Console.WriteLine("Usage: mink [options] [paths...]");
             Console.WriteLine("  mink                    Launch minK (or focus running window)");

@@ -1,5 +1,6 @@
 using mink.Models;
 using mink.Services;
+using mink.ViewModels;
 using System;
 using System.IO;
 using System.Linq;
@@ -358,6 +359,112 @@ You can center elements using flexbox like this:
             var match3 = HtmlSourceLocator.FindBestMatch(html, targetByText);
             Assert.NotNull(match3);
             Assert.Equal(13, match3.Value.Line);
+
+            // 4. Direct data-source-line mapping (from rendered Markdown blocks)
+            var targetBySourceLine = new HtmlSourceLocator.InspectTarget
+            {
+                TagName = "p",
+                SourceLine = 14
+            };
+            var match4 = HtmlSourceLocator.FindBestMatch(html, targetBySourceLine);
+            Assert.NotNull(match4);
+            Assert.Equal(14, match4.Value.Line);
+            Assert.Equal(5, match4.Value.Column);
+        }
+
+        [Fact]
+        public void MarkdownPreviewRenderer_RendersGfmBlocksInlinesThemesAndSourceLines()
+        {
+            const string md = """
+# Welcome to minK
+
+Use [`IWebSurface`](minK/Controls/IWebSurface.cs) with `snake_case_name` and **bold** text.
+
+> [!NOTE]
+> Offline preview supports GFM alerts.
+
+- [x] HTML & Markdown preview
+- [ ] Cloud lock-in
+
+| Shortcut | Action |
+| :--- | :---: |
+| `Ctrl + S` | Save |
+
+```python
+def greet(name: str) -> str:
+    return f"<hello {name}>"
+```
+""";
+
+            string lightHtml = MarkdownPreviewRenderer.RenderToHtml(md, isDarkMode: false, injectAssetBaseTag: true, documentTitle: "README.md");
+            Assert.Contains("background-color: #ffffff;", lightHtml);
+            Assert.Contains("<base href=\"https://mink.assets/\" />", lightHtml);
+            Assert.Contains("<h1 id=\"welcome-to-mink\" data-source-line=\"1\">Welcome to minK</h1>", lightHtml);
+            Assert.Contains("<a href=\"minK/Controls/IWebSurface.cs\"><code>IWebSurface</code></a>", lightHtml);
+            Assert.Contains("snake_case_name", lightHtml);
+            Assert.DoesNotContain("<em>case</em>", lightHtml);
+            Assert.Contains("md-alert-note", lightHtml);
+            Assert.Contains("type=\"checkbox\" class=\"task-check\" checked disabled", lightHtml);
+            Assert.Contains("<table data-source-line=\"11\">", lightHtml);
+            Assert.Contains("&lt;hello {name}&gt;", lightHtml);
+
+            string darkHtml = MarkdownPreviewRenderer.RenderToHtml(md, isDarkMode: true);
+            Assert.Contains("background-color: #1e1e1e;", darkHtml);
+            Assert.Contains("color-scheme: dark;", darkHtml);
+        }
+
+        [Fact]
+        public void PreviewVisibilityAndBase64State_AutoHidesNonPreviewableTabs_AndTracksBase64Blobs()
+        {
+            var vm = new MainViewModel();
+
+            // Default preview background mode is browser-accurate plain white (dark mode off)
+            Assert.False(vm.IsPreviewDarkMode);
+            Assert.True(vm.CanPreviewActiveWorkspace);
+
+            // Opening a Markdown tab keeps preview active and targets the Markdown tab
+            var mdTab = DocumentTab.ForNewPath(@"C:\Work\README.md");
+            mdTab.Content = "# Hello Markdown";
+            vm.Tabs.Add(mdTab);
+            vm.ActiveTab = mdTab;
+            Assert.True(vm.CanPreviewActiveWorkspace);
+            Assert.True(vm.IsPreviewVisible);
+            Assert.Equal("README.md", vm.PreviewTargetTitle);
+
+            // Switching to a Python tab automatically hides the preview pane
+            var pyTab = DocumentTab.ForNewPath(@"C:\Work\app.py");
+            pyTab.Content = "print('hello')";
+            vm.Tabs.Add(pyTab);
+            vm.ActiveTab = pyTab;
+            Assert.False(vm.CanPreviewActiveWorkspace);
+            Assert.False(vm.IsPreviewVisible);
+
+            // Switching back to Markdown automatically restores the preview pane
+            vm.ActiveTab = mdTab;
+            Assert.True(vm.CanPreviewActiveWorkspace);
+            Assert.True(vm.IsPreviewVisible);
+
+            // Base64 detection & dynamic toolbar collapse/expand button state
+            const string htmlWithBlobs = """
+            <img src="data:image/webp;base64,UklGRkAAAABXRUJQVlA4WAoAAAAQAAAADwAABwAA" />
+            <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUA" />
+            """;
+            Assert.Equal(2, DocumentTab.CountBase64Embeds(htmlWithBlobs));
+
+            var b64Tab = DocumentTab.ForNewPath(@"C:\Work\embed.html");
+            b64Tab.Content = htmlWithBlobs;
+            b64Tab.Base64BlobCount = DocumentTab.CountBase64Embeds(htmlWithBlobs);
+            b64Tab.Base64CollapsedCount = 0;
+            vm.Tabs.Add(b64Tab);
+            vm.ActiveTab = b64Tab;
+
+            Assert.True(vm.ActiveTabHasBase64);
+            Assert.False(vm.ActiveTabAllBase64Collapsed);
+            Assert.Equal("▸ Collapse Base64 (2)", vm.Base64ToggleButtonText);
+
+            b64Tab.Base64CollapsedCount = 2;
+            Assert.True(vm.ActiveTabAllBase64Collapsed);
+            Assert.Equal("▾ Expand Base64 (2)", vm.Base64ToggleButtonText);
         }
     }
 }

@@ -18,16 +18,34 @@ namespace mink.Services
             public Dictionary<string, string> Attributes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
             public string? TextSnippet { get; set; }
             public string? OuterHtml { get; set; }
+            public int? SourceLine { get; set; }
         }
 
         public static (int Line, int Column)? FindBestMatch(string sourceCode, InspectTarget target)
         {
-            if (string.IsNullOrWhiteSpace(sourceCode) || target == null || string.IsNullOrWhiteSpace(target.TagName))
+            if (string.IsNullOrWhiteSpace(sourceCode) || target == null)
             {
                 return null;
             }
 
             string[] lines = sourceCode.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
+
+            // 0. Direct source line mapping (e.g., Markdown preview elements carrying data-source-line)
+            if (target.SourceLine.HasValue && target.SourceLine.Value >= 1 && target.SourceLine.Value <= lines.Length)
+            {
+                int lineIdx = target.SourceLine.Value - 1;
+                int firstNonSpace = 0;
+                while (firstNonSpace < lines[lineIdx].Length && char.IsWhiteSpace(lines[lineIdx][firstNonSpace]))
+                {
+                    firstNonSpace++;
+                }
+                return (target.SourceLine.Value, firstNonSpace + 1);
+            }
+
+            if (string.IsNullOrWhiteSpace(target.TagName))
+            {
+                return null;
+            }
             string tagLower = target.TagName.Trim().ToLowerInvariant();
 
             // 1. If target has an ID, match tag with that ID attribute

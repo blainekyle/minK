@@ -100,6 +100,18 @@
                             Content="✨ Format"
                             ToolTip.Tip="Format Document (Shift+Alt+F)"
                             Command="{Binding FormatDocumentCommand}" />
+                    <Button Content="{Binding Base64ToggleButtonText}"
+                            ToolTip.Tip="{Binding Base64ToggleTooltipText}"
+                            IsVisible="{Binding ActiveTabHasBase64}"
+                            Command="{Binding ToggleAllBase64Command}"
+                            Background="#2B2212"
+                            Foreground="#FBBF24"
+                            BorderBrush="#B45309"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="8,3"
+                            FontSize="11.5"
+                            FontWeight="SemiBold" />
                     <Border Width="1" Height="16" Background="#48484A" Margin="4,0" />
                     <Button Classes="toolbar-btn"
                             Content="⚙ Preferences"
@@ -120,14 +132,16 @@
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <Button Classes="toolbar-btn"
                             Content="🌐 Preview"
-                            ToolTip.Tip="Show / Hide Chromium Previewer"
+                            ToolTip.Tip="Show / Hide Previewer"
+                            IsVisible="{Binding CanPreviewActiveWorkspace}"
                             Command="{Binding TogglePreviewPaneCommand}" />
                     <Button Classes="toolbar-btn"
                             Content="⧉ Detach Preview"
-                            ToolTip.Tip="Pop Chromium Previewer into a separate window"
-                            IsVisible="{Binding !IsPreviewDetached}"
+                            ToolTip.Tip="Pop Previewer into a separate window"
+                            IsVisible="{Binding CanDetachPreview}"
                             Command="{Binding DetachPreviewCommand}" />
-                    <Border Width="1" Height="16" Background="#48484A" Margin="3,0" />
+                    <Border Width="1" Height="16" Background="#48484A" Margin="3,0"
+                            IsVisible="{Binding CanPreviewActiveWorkspace}" />
                     <Button Classes="toolbar-btn"
                             ToolTip.Tip="Show / Hide Local Agent Sidebar"
                             Command="{Binding ToggleChatPaneCommand}">
@@ -293,7 +307,8 @@
                 <controls:PlatformWebView x:Name="MonacoSurface"
                                           Grid.Row="2"
                                           AllowDefaultContextMenu="False"
-                                          AllowBrowserZoom="False" />
+                                          AllowBrowserZoom="False"
+                                          UseDarkCanvas="True" />
             </Grid>
 
             <!-- COL 2: Editor <-> Preview Splitter -->
@@ -346,6 +361,19 @@
                                                 FontSize="11"
                                                 CornerRadius="3" />
                                     </StackPanel>
+                                </Border>
+
+                                <!-- Preview Dark Mode Toggle (Browser-accurate White Canvas is Default) -->
+                                <Border Background="#1E1E1E" BorderBrush="#3C3C3C" BorderThickness="1" CornerRadius="4" Padding="2">
+                                    <Button Content="🌙 Dark"
+                                            ToolTip.Tip="Toggle Dark Mode for undefined page backgrounds &amp; Markdown preview (Default: standard white browser canvas)"
+                                            Command="{Binding TogglePreviewDarkModeCommand}"
+                                            Background="{Binding PreviewDarkModeButtonBg}"
+                                            Foreground="{Binding PreviewDarkModeButtonFg}"
+                                            BorderThickness="0"
+                                            Padding="7,2"
+                                            FontSize="11"
+                                            CornerRadius="3" />
                                 </Border>
 
                                 <Button Classes="toolbar-btn"
@@ -642,6 +670,7 @@
                     <TextBlock Text="{Binding PreviewModeStatusText}"
                                FontSize="11.5"
                                Foreground="#E6F3FF"
+                               IsVisible="{Binding IsPreviewVisible}"
                                VerticalAlignment="Center" />
                 </StackPanel>
 
@@ -669,10 +698,16 @@
                                 <MenuItem Header="JavaScript" Command="{Binding SetActiveLanguageCommand}" CommandParameter="javascript" />
                                 <MenuItem Header="TypeScript" Command="{Binding SetActiveLanguageCommand}" CommandParameter="typescript" />
                                 <MenuItem Header="Python" Command="{Binding SetActiveLanguageCommand}" CommandParameter="python" />
+                                <MenuItem Header="Rust" Command="{Binding SetActiveLanguageCommand}" CommandParameter="rust" />
+                                <MenuItem Header="C / C++" Command="{Binding SetActiveLanguageCommand}" CommandParameter="cpp" />
+                                <MenuItem Header="C#" Command="{Binding SetActiveLanguageCommand}" CommandParameter="csharp" />
+                                <MenuItem Header="Go" Command="{Binding SetActiveLanguageCommand}" CommandParameter="go" />
+                                <MenuItem Header="Lua" Command="{Binding SetActiveLanguageCommand}" CommandParameter="lua" />
                                 <MenuItem Header="JSON" Command="{Binding SetActiveLanguageCommand}" CommandParameter="json" />
                                 <MenuItem Header="Markdown" Command="{Binding SetActiveLanguageCommand}" CommandParameter="markdown" />
                                 <MenuItem Header="XML / SVG" Command="{Binding SetActiveLanguageCommand}" CommandParameter="xml" />
                                 <MenuItem Header="YAML" Command="{Binding SetActiveLanguageCommand}" CommandParameter="yaml" />
+                                <MenuItem Header="SQL" Command="{Binding SetActiveLanguageCommand}" CommandParameter="sql" />
                                 <MenuItem Header="Plain Text" Command="{Binding SetActiveLanguageCommand}" CommandParameter="plaintext" />
                             </MenuFlyout>
                         </Button.Flyout>
