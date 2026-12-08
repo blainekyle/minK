@@ -1,24 +1,39 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using mink.Models;
+using mink.Services;
 using System;
 using System.Globalization;
+using System.Threading.Tasks;
 
 namespace mink.Views
 {
     public partial class PreferencesWindow : Window
     {
         private readonly AppSettings _current;
+        private readonly UpdateService _updateService;
+        private readonly bool _hasUnsavedTabs;
+        private readonly Action? _onInstallerLaunchedShutdown;
+        private DateTimeOffset? _manualCheckRecordedUtc;
+
         public AppSettings? ResultSettings { get; private set; }
 
-        public PreferencesWindow() : this(new AppSettings())
+        public PreferencesWindow() : this(new AppSettings(), new UpdateService(), false, null)
         {
         }
 
-        public PreferencesWindow(AppSettings current)
+        public PreferencesWindow(
+            AppSettings current,
+            UpdateService? updateService = null,
+            bool hasUnsavedTabs = false,
+            Action? onInstallerLaunchedShutdown = null)
         {
             InitializeComponent();
             _current = current;
+            _updateService = updateService ?? new UpdateService();
+            _hasUnsavedTabs = hasUnsavedTabs;
+            _onInstallerLaunchedShutdown = onInstallerLaunchedShutdown;
 
             FontSizeBox.Text = current.FontSize.ToString(CultureInfo.InvariantCulture);
             TabSizeCombo.SelectedIndex = current.TabSize == 4 ? 1 : 0;
@@ -30,7 +45,87 @@ namespace mink.Views
             ShowPreviewStartupCheck.IsChecked = current.ShowPreviewOnStartup;
             ShowAgentStartupCheck.IsChecked = current.ShowAgentOnStartup;
 
+            InstalledVersionText.Text = $"Installed: minK v{UpdateService.CurrentVersion}";
+            CheckOnLaunchBox.IsChecked = current.CheckForUpdatesOnLaunch;
+            PeriodicUpdateCheckBox.IsChecked = current.PeriodicUpdateCheckEnabled;
+            PeriodicIntervalCombo.SelectedIndex = UpdateService.NormalizeIntervalDays(current.PeriodicUpdateIntervalDays) switch
+            {
+                60 => 1,
+                120 => 2,
+                _ => 0
+            };
+            SyncPeriodicControlsState();
+
             ConfirmClearChatCheck.IsChecked = current.ConfirmClearChat;
+        }
+
+        private void OnPeriodicModeChanged(object? sender, RoutedEventArgs e)
+        {
+            SyncPeriodicControlsState();
+        }
+
+        private void SyncPeriodicControlsState()
+        {
+            bool periodicEnabled = PeriodicUpdateCheckBox.IsChecked == true;
+            PeriodicIntervalCombo.IsEnabled = periodicEnabled;
+
+            if (periodicEnabled && _current.NextScheduledUpdateCheckUtc.HasValue)
+            {
+                var localNext = _current.NextScheduledUpdateCheckUtc.Value.ToLocalTime();
+                PeriodicTimerHintText.Text = localNext > DateTimeOffset.Now
+                    ? $"Next automatic check scheduled after {localNext:MMM d, yyyy}."
+                    : "Periodic check is due and will run on next launch.";
+                PeriodicTimerHintText.IsVisible = true;
+            }
+            else if (periodicEnabled)
+            {
+                PeriodicTimerHintText.Text = "Will check on next launch and start the selected cooldown timer.";
+                PeriodicTimerHintText.IsVisible = true;
+            }
+            else
+            {
+                PeriodicTimerHintText.IsVisible = false;
+            }
+        }
+
+        private async void OnCheckUpdatesClick(object? sender, RoutedEventArgs e)
+        {
+            CheckUpdatesBtn.IsEnabled = false;
+            UpdateStatusText.IsVisible = true;
+            UpdateStatusText.Foreground = SolidColorBrush.Parse("#CCCCCC");
+            UpdateStatusText.Text = "Checking GitHub Releases for updates...";
+
+            var result = await Task.Run(() => _updateService.CheckForUpdatesAsync());
+            CheckUpdatesBtn.IsEnabled = true;
+
+            if (!result.ReachedServer)
+            {
+                UpdateStatusText.Foreground = SolidColorBrush.Parse("#F85149");
+                UpdateStatusText.Text = $"● Could not reach GitHub Releases ({result.ErrorMessage ?? "Check internet connection"}).";
+                return;
+            }
+
+            _manualCheckRecordedUtc = DateTimeOffset.UtcNow;
+
+            if (!result.IsUpdateAvailable || result.Release == null)
+            {
+                UpdateStatusText.Foreground = SolidColorBrush.Parse("#3FB950");
+                UpdateStatusText.Text = $"● You're up to date — minK v{UpdateService.CurrentVersion} is the latest release.";
+                return;
+            }
+
+            UpdateStatusText.Foreground = SolidColorBrush.Parse("#56D4FF");
+            UpdateStatusText.Text = $"✦ New release found: minK v{result.Release.Version}!";
+
+            var updateDlg = new UpdateWindow(result.Release, _updateService, _hasUnsavedTabs);
+            await updateDlg.ShowDialog<bool>(this);
+
+            if (updateDlg.InstallerLaunched)
+            {
+                ResultSettings = BuildUpdatedSettings();
+                Close(true);
+                _onInstallerLaunchedShutdown?.Invoke();
+            }
         }
 
         private void OnCancelClick(object? sender, RoutedEventArgs e)
@@ -41,6 +136,12 @@ namespace mink.Views
 
         private void OnSaveClick(object? sender, RoutedEventArgs e)
         {
+            ResultSettings = BuildUpdatedSettings();
+            Close(true);
+        }
+
+        private AppSettings BuildUpdatedSettings()
+        {
             if (!int.TryParse(FontSizeBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int fontSize))
             {
                 fontSize = 14;
@@ -50,28 +151,54 @@ namespace mink.Views
             int tabSize = TabSizeCombo.SelectedIndex == 1 ? 4 : 2;
             bool defaultLive = DefaultPreviewModeCombo.SelectedIndex != 1;
 
-            ResultSettings = new AppSettings
+            bool checkOnLaunch = CheckOnLaunchBox.IsChecked ?? false;
+            bool periodicEnabled = PeriodicUpdateCheckBox.IsChecked ?? false;
+            int intervalDays = PeriodicIntervalCombo.SelectedIndex switch
             {
-                Ollama = new OllamaConfig
-                {
-                    BaseUrl = _current.Ollama.BaseUrl,
-                    ModelName = _current.Ollama.ModelName,
-                    Temperature = _current.Ollama.Temperature,
-                    ContextWindow = _current.Ollama.ContextWindow
-                },
-                Theme = _current.Theme,
-                FontSize = fontSize,
-                TabSize = tabSize,
-                WordWrap = WordWrapCheck.IsChecked ?? true,
-                ShowMinimap = ShowMinimapCheck.IsChecked ?? true,
-                AutoCloseTagsAndBrackets = AutoCloseCheck.IsChecked ?? true,
-                DefaultLivePreview = defaultLive,
-                ShowPreviewOnStartup = ShowPreviewStartupCheck.IsChecked ?? true,
-                ShowAgentOnStartup = ShowAgentStartupCheck.IsChecked ?? true,
-                ConfirmClearChat = ConfirmClearChatCheck.IsChecked ?? true
+                1 => 60,
+                2 => 120,
+                _ => 30
             };
 
-            Close(true);
+            var updated = _current.Clone();
+            updated.FontSize = fontSize;
+            updated.TabSize = tabSize;
+            updated.WordWrap = WordWrapCheck.IsChecked ?? true;
+            updated.ShowMinimap = ShowMinimapCheck.IsChecked ?? true;
+            updated.AutoCloseTagsAndBrackets = AutoCloseCheck.IsChecked ?? true;
+            updated.DefaultLivePreview = defaultLive;
+            updated.ShowPreviewOnStartup = ShowPreviewStartupCheck.IsChecked ?? true;
+            updated.ShowAgentOnStartup = ShowAgentStartupCheck.IsChecked ?? true;
+            updated.ConfirmClearChat = ConfirmClearChatCheck.IsChecked ?? true;
+
+            updated.CheckForUpdatesOnLaunch = checkOnLaunch;
+            updated.PeriodicUpdateCheckEnabled = periodicEnabled;
+            updated.PeriodicUpdateIntervalDays = intervalDays;
+
+            if (_manualCheckRecordedUtc.HasValue)
+            {
+                updated.LastUpdateCheckUtc = _manualCheckRecordedUtc.Value;
+                if (periodicEnabled)
+                {
+                    updated.NextScheduledUpdateCheckUtc = _manualCheckRecordedUtc.Value.AddDays(intervalDays);
+                }
+            }
+            else if (!periodicEnabled)
+            {
+                updated.NextScheduledUpdateCheckUtc = null;
+            }
+            else if (!_current.PeriodicUpdateCheckEnabled)
+            {
+                // Newly enabled Periodic Update Check without a manual check right now -> due on next launch
+                updated.NextScheduledUpdateCheckUtc = null;
+            }
+            else if (updated.LastUpdateCheckUtc.HasValue && _current.PeriodicUpdateIntervalDays != intervalDays)
+            {
+                // Interval changed (e.g. 120 -> 30 days) -> recompute timer from last completed check
+                updated.NextScheduledUpdateCheckUtc = updated.LastUpdateCheckUtc.Value.AddDays(intervalDays);
+            }
+
+            return updated;
         }
     }
 }

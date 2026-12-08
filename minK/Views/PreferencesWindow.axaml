@@ -3,8 +3,8 @@
         x:Class="mink.Views.PreferencesWindow"
         Title="minK Preferences"
         Icon="/Assets/mink.ico"
-        Width="500"
-        Height="535"
+        Width="520"
+        Height="640"
         CanResize="False"
         WindowStartupLocation="CenterOwner"
         Background="#1E1E1E"
@@ -23,7 +23,7 @@
                            FontSize="17"
                            FontWeight="Bold"
                            Foreground="#F0F4F8" />
-                <TextBlock Text="General editor, preview, and workspace settings."
+                <TextBlock Text="General editor, preview, workspace, and update settings."
                            FontSize="12"
                            Foreground="#8A8A8A" />
             </StackPanel>
@@ -92,11 +92,73 @@
 
                         <StackPanel Spacing="4" Margin="0,2,0,0">
                             <CheckBox x:Name="ShowPreviewStartupCheck"
-                                      Content="Open Chromium Preview pane on startup"
+                                      Content="Open Chromium Preview pane on startup (when applicable)"
                                       FontSize="12.5" />
                             <CheckBox x:Name="ShowAgentStartupCheck"
                                       Content="Open Agent sidebar on startup"
                                       FontSize="12.5" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Updates Section -->
+                <Border Background="#252526" BorderBrush="#3C3C3C" BorderThickness="1" CornerRadius="5" Padding="14">
+                    <StackPanel Spacing="9">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                                <TextBlock Text="UPDATES"
+                                           FontSize="11"
+                                           FontWeight="Bold"
+                                           Foreground="#569CD6" />
+                                <TextBlock x:Name="InstalledVersionText"
+                                           Text="Installed: minK v1.1.1"
+                                           FontSize="12"
+                                           Foreground="#CCCCCC" />
+                            </StackPanel>
+
+                            <Button x:Name="CheckUpdatesBtn"
+                                    Grid.Column="1"
+                                    Classes="accent-btn"
+                                    Content="↻ Check for Updates"
+                                    Padding="12,5"
+                                    FontSize="12"
+                                    VerticalAlignment="Center"
+                                    Click="OnCheckUpdatesClick" />
+                        </Grid>
+
+                        <TextBlock x:Name="UpdateStatusText"
+                                   IsVisible="False"
+                                   FontSize="11.5"
+                                   Foreground="#CCCCCC"
+                                   TextWrapping="Wrap" />
+
+                        <StackPanel Spacing="4" Margin="0,2,0,0">
+                            <CheckBox x:Name="CheckOnLaunchBox"
+                                      Content="Check for updates on launch (every startup)"
+                                      FontSize="12.5" />
+
+                            <Grid ColumnDefinitions="*,118" Margin="0,2,0,0">
+                                <CheckBox x:Name="PeriodicUpdateCheckBox"
+                                          Grid.Column="0"
+                                          Content="Periodic Update Check (check on launch, then wait):"
+                                          FontSize="12.5"
+                                          VerticalAlignment="Center"
+                                          IsCheckedChanged="OnPeriodicModeChanged" />
+                                <ComboBox x:Name="PeriodicIntervalCombo"
+                                          Grid.Column="1"
+                                          HorizontalAlignment="Stretch"
+                                          VerticalAlignment="Center">
+                                    <ComboBoxItem Content="30 days" />
+                                    <ComboBoxItem Content="60 days" />
+                                    <ComboBoxItem Content="120 days" />
+                                </ComboBox>
+                            </Grid>
+
+                            <TextBlock x:Name="PeriodicTimerHintText"
+                                       IsVisible="False"
+                                       FontSize="11"
+                                       Foreground="#8A8A8A"
+                                       Margin="26,0,0,0" />
                         </StackPanel>
                     </StackPanel>
                 </Border>

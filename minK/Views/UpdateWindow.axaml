@@ -1,0 +1,118 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="mink.Views.UpdateWindow"
+        Title="minK Software Update"
+        Icon="/Assets/mink.ico"
+        Width="500"
+        Height="415"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#1E1E1E"
+        Foreground="#CCCCCC">
+
+    <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" Margin="20">
+        <!-- Header -->
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="12" Margin="0,0,0,14">
+            <Image Source="/Assets/mink-glyph.png"
+                   Height="30"
+                   Stretch="Uniform"
+                   RenderOptions.BitmapInterpolationMode="HighQuality"
+                   VerticalAlignment="Center" />
+            <StackPanel Spacing="2" VerticalAlignment="Center">
+                <TextBlock x:Name="TitleText"
+                           Text="Update Available"
+                           FontSize="16.5"
+                           FontWeight="Bold"
+                           Foreground="#F0F4F8" />
+                <TextBlock x:Name="VersionSubtitleText"
+                           Text="Installed: v1.1.1 → Latest: v1.1.2"
+                           FontSize="12"
+                           Foreground="#9CDCFE" />
+            </StackPanel>
+        </StackPanel>
+
+        <!-- Unsaved Changes Warning Banner -->
+        <Border x:Name="UnsavedWarningBanner"
+                Grid.Row="1"
+                IsVisible="False"
+                Background="#2D2212"
+                BorderBrush="#D29922"
+                BorderThickness="1"
+                CornerRadius="4"
+                Padding="10,7"
+                Margin="0,0,0,10">
+            <TextBlock Text="⚠ You have unsaved edits in open tabs. Save your work before installing — minK will close once the updater launches."
+                       FontSize="11.5"
+                       Foreground="#FBBF24"
+                       TextWrapping="Wrap" />
+        </Border>
+
+        <!-- Release Notes Card -->
+        <Border Grid.Row="2"
+                Background="#252526"
+                BorderBrush="#3C3C3C"
+                BorderThickness="1"
+                CornerRadius="5"
+                Padding="12">
+            <Grid RowDefinitions="Auto,*">
+                <TextBlock Grid.Row="0"
+                           Text="RELEASE NOTES"
+                           FontSize="10.5"
+                           FontWeight="Bold"
+                           Foreground="#569CD6"
+                           Margin="0,0,0,6" />
+                <ScrollViewer Grid.Row="1"
+                              HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Auto">
+                    <SelectableTextBlock x:Name="ReleaseNotesText"
+                                         FontSize="12.5"
+                                         Foreground="#D4D4D4"
+                                         LineHeight="19"
+                                         TextWrapping="Wrap" />
+                </ScrollViewer>
+            </Grid>
+        </Border>
+
+        <!-- Download Progress Bar & Status -->
+        <StackPanel x:Name="ProgressPanel"
+                    Grid.Row="3"
+                    IsVisible="False"
+                    Spacing="6"
+                    Margin="0,12,0,0">
+            <ProgressBar x:Name="DownloadProgressBar"
+                         Minimum="0"
+                         Maximum="100"
+                         Value="0"
+                         Height="6"
+                         Foreground="#0E639C"
+                         Background="#2D2D30"
+                         CornerRadius="3" />
+            <TextBlock x:Name="ProgressStatusText"
+                       Text="Preparing download..."
+                       FontSize="11.5"
+                       Foreground="#A6A6A6"
+                       TextTrimming="CharacterEllipsis" />
+        </StackPanel>
+
+        <!-- Footer Buttons -->
+        <StackPanel Grid.Row="4"
+                    Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    Spacing="10"
+                    Margin="0,16,0,0">
+            <Button x:Name="CancelBtn"
+                    Classes="toolbar-btn"
+                    Content="Later"
+                    IsCancel="True"
+                    Padding="14,6"
+                    Background="#2D2D30"
+                    Click="OnCancelClick" />
+            <Button x:Name="InstallBtn"
+                    Classes="accent-btn"
+                    Content="⬇ Download &amp; Install"
+                    IsDefault="True"
+                    Padding="16,6"
+                    Click="OnInstallClick" />
+        </StackPanel>
+    </Grid>
+</Window>

@@ -59,6 +59,7 @@ public partial class MainWindow : Window
             _vm.AttachEditorSurface(MonacoSurface);
             _vm.AttachDockedPreviewSurface(DockedPreviewSurfaceControl);
             UpdateWorkspaceColumnWidths();
+            _ = _vm.RunStartupUpdateCheckIfDueAsync();
         }
     }
 
@@ -86,9 +87,41 @@ public partial class MainWindow : Window
 
         vm.ShowPreferencesDialog = async current =>
         {
-            var dlg = new PreferencesWindow(current);
+            var dlg = new PreferencesWindow(
+                current,
+                vm.UpdateService,
+                vm.HasUnsavedTabs,
+                () => vm.RequestGracefulShutdown?.Invoke());
             await dlg.ShowDialog<bool>(this);
             return dlg.ResultSettings;
+        };
+
+        vm.ShowUpdateDialog = async (release, hasUnsaved) =>
+        {
+            var dlg = new UpdateWindow(release, vm.UpdateService, hasUnsaved);
+            await dlg.ShowDialog<bool>(this);
+            return dlg.InstallerLaunched;
+        };
+
+        vm.RequestGracefulShutdown = () =>
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_detachedPreviewWindow != null)
+                {
+                    _detachedPreviewWindow.Close();
+                    _detachedPreviewWindow = null;
+                }
+
+                if (Avalonia.Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop)
+                {
+                    desktop.Shutdown();
+                }
+                else
+                {
+                    Close();
+                }
+            });
         };
 
         vm.ConfirmClearChatDialog = async () =>

@@ -102,26 +102,15 @@ namespace mink.Views
                 contextWindow = parsedCtx;
             }
 
-            ResultSettings = new AppSettings
+            var updated = _current.Clone();
+            updated.Ollama = new OllamaConfig
             {
-                Ollama = new OllamaConfig
-                {
-                    BaseUrl = OllamaClient.NormalizeBaseUrl(BaseUrlBox.Text ?? "http://localhost:11434"),
-                    ModelName = string.IsNullOrWhiteSpace(ModelNameBox.Text) ? "qwen2.5-coder:7b" : ModelNameBox.Text.Trim(),
-                    Temperature = temp,
-                    ContextWindow = contextWindow
-                },
-                Theme = _current.Theme,
-                FontSize = _current.FontSize,
-                TabSize = _current.TabSize,
-                WordWrap = _current.WordWrap,
-                ShowMinimap = _current.ShowMinimap,
-                AutoCloseTagsAndBrackets = _current.AutoCloseTagsAndBrackets,
-                DefaultLivePreview = _current.DefaultLivePreview,
-                ShowPreviewOnStartup = _current.ShowPreviewOnStartup,
-                ShowAgentOnStartup = _current.ShowAgentOnStartup,
-                ConfirmClearChat = _current.ConfirmClearChat
+                BaseUrl = OllamaClient.NormalizeBaseUrl(BaseUrlBox.Text ?? "http://localhost:11434"),
+                ModelName = string.IsNullOrWhiteSpace(ModelNameBox.Text) ? "qwen2.5-coder:7b" : ModelNameBox.Text.Trim(),
+                Temperature = temp,
+                ContextWindow = contextWindow
             };
+            ResultSettings = updated;
 
             Close(true);
         }

@@ -15,7 +15,7 @@
 
 Download the latest self-contained Windows installer from [**GitHub Releases**](https://github.com/blainekyle/minK/releases/latest):
 
-- **[`minK-Setup-1.1.0-win-x64.exe`](https://github.com/blainekyle/minK/releases/download/v1.1.0/minK-Setup-1.1.0-win-x64.exe)** — Self-contained `.NET 8` + `Avalonia` + offline `Monaco` package (no admin rights required for per-user install). Includes optional `"Open with minK"` Explorer context menus, Windows Default Apps registration, and the `mink` CLI shim on `PATH`.
+- **[`minK-Setup-1.1.1-win-x64.exe`](https://github.com/blainekyle/minK/releases/download/v1.1.1/minK-Setup-1.1.1-win-x64.exe)** — Self-contained `.NET 8` + `Avalonia` + offline `Monaco` package (no admin rights required for per-user install). Includes optional `"Open with minK"` Explorer context menus, Windows Default Apps registration, and the `mink` CLI shim on `PATH`.
 
 ---
 ## Key Features
@@ -38,8 +38,9 @@ Download the latest self-contained Windows installer from [**GitHub Releases**](
 - **Granular & Whole-Turn Reversible + Restorable Edits**:
   - Every AI edit to the active document is highlighted inline with colored green/red line numbers.
   - **Hover** over any highlighted line to open the **Inline Hover Context Menu** (`✓ Keep Edit` | `✕ Revert Edit` | `⟲ Cancel Turn`), revert the entire turn with **⟲ Cancel**, or bring back canceled/partially reverted edits at any time with **↻ Restore**.
-- **Essential Preferences (`Ctrl + ,`)**:
+- **Essential Preferences (`Ctrl + ,`) & Opt-In GitHub Auto-Updater**:
   - Clean general settings panel for editor typography, indentation (`2` or `4` spaces), word wrap, minimap, HTML/XML auto-closing tags/brackets, startup layout, and confirmation dialogs.
+  - Built-in **Check for Updates** button (queries GitHub Releases, verifies checksums, launches the setup updater, and cleanly closes `minK`), plus optional **Check on Launch** (off by default) and **Periodic Update Check** mode (`30`, `60`, or `120` day internal cooldown timer).
 - **Native Windows Editor & CLI Integration**:
   - Single-instance tab forwarding: double-clicking associated files in Windows Explorer or running `mink <file>` opens files directly as tabs in your active `minK` window.
   - Windows Default Apps (`RegisteredApplications` / `Capabilities`), `Open with > minK`, Explorer file & directory context menus, and `mink` CLI (`PATH`) registration built into the installer.
@@ -109,7 +110,7 @@ dotnet build -c Release
 # Publish standalone win-x64 folder
 dotnet publish minK/minK.csproj -c Release -r win-x64 --self-contained true -o dist/win-x64
 
-# Compile the Windows Setup package (dist\minK-Setup-1.1.0-win-x64.exe)
+# Compile the Windows Setup package (dist\minK-Setup-1.1.1-win-x64.exe)
 # Requires Inno Setup 6: winget install --id JRSoftware.InnoSetup -e --scope user
 .\installer\build-installer.ps1
 ```
@@ -213,9 +214,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
   <key>CFBundleIdentifier</key>
   <string>dev.mink.editor</string>
   <key>CFBundleVersion</key>
-  <string>1.1.0</string>
+  <string>1.1.1</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.1.0</string>
+  <string>1.1.1</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>

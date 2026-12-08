@@ -466,5 +466,91 @@ def greet(name: str) -> str:
             Assert.True(vm.ActiveTabAllBase64Collapsed);
             Assert.Equal("▾ Expand Base64 (2)", vm.Base64ToggleButtonText);
         }
+
+        [Fact]
+        public void UpdateService_ComparesVersions_ParsesGitHubReleaseJson_AndExtractsSha256()
+        {
+            Assert.Equal("1.1.1", UpdateService.CurrentVersion);
+            Assert.True(UpdateService.IsVersionNewer("v1.1.2", "1.1.1"));
+            Assert.True(UpdateService.IsVersionNewer("v1.2", "1.1.1"));
+            Assert.False(UpdateService.IsVersionNewer("v1.1.1", "1.1.1"));
+            Assert.False(UpdateService.IsVersionNewer("v1.1.0", "1.1.1"));
+            Assert.False(UpdateService.IsVersionNewer("v1.1.1-rc1", "1.1.1"));
+
+            const string releaseJson = """
+            {
+              "tag_name": "v1.2.0",
+              "name": "minK v1.2.0",
+              "body": "Added auto-updater and performance improvements.",
+              "html_url": "https://github.com/blainekyle/minK/releases/tag/v1.2.0",
+              "assets": [
+                {
+                  "name": "minK-Setup-1.2.0-win-x64.exe",
+                  "size": 34700000,
+                  "browser_download_url": "https://github.com/blainekyle/minK/releases/download/v1.2.0/minK-Setup-1.2.0-win-x64.exe"
+                },
+                {
+                  "name": "SHA256SUMS.txt",
+                  "size": 95,
+                  "browser_download_url": "https://github.com/blainekyle/minK/releases/download/v1.2.0/SHA256SUMS.txt"
+                }
+              ]
+            }
+            """;
+
+            var parsed = UpdateService.ParseGitHubReleaseJson(releaseJson, "1.1.1");
+            Assert.True(parsed.ReachedServer);
+            Assert.True(parsed.IsUpdateAvailable);
+            Assert.Equal("1.2.0", parsed.LatestVersion);
+            Assert.NotNull(parsed.Release);
+            Assert.Equal("minK-Setup-1.2.0-win-x64.exe", parsed.Release.InstallerFileName);
+            Assert.Equal("https://github.com/blainekyle/minK/releases/download/v1.2.0/minK-Setup-1.2.0-win-x64.exe", parsed.Release.InstallerDownloadUrl);
+            Assert.Equal("https://github.com/blainekyle/minK/releases/download/v1.2.0/SHA256SUMS.txt", parsed.Release.Sha256SumsUrl);
+
+            const string sums = "6dcd6552838d62f8620045860ef810bc4bf2804bdeb8e0a662458bf287767c8a  minK-Setup-1.2.0-win-x64.exe\n";
+            Assert.Equal(
+                "6dcd6552838d62f8620045860ef810bc4bf2804bdeb8e0a662458bf287767c8a",
+                UpdateService.ExtractSha256ForFile(sums, "minK-Setup-1.2.0-win-x64.exe"));
+        }
+
+        [Fact]
+        public void UpdateService_StartupAndPeriodicTimers_DefaultOff_AndRespect30_60_120DayCooldowns()
+        {
+            var settings = new AppSettings();
+            var t0 = new DateTimeOffset(2026, 12, 8, 16, 0, 0, TimeSpan.Zero);
+
+            // 1. Off by default
+            Assert.False(settings.CheckForUpdatesOnLaunch);
+            Assert.False(settings.PeriodicUpdateCheckEnabled);
+            Assert.False(UpdateService.IsStartupCheckDue(settings, t0));
+
+            // 2. Every-launch check mode
+            settings.CheckForUpdatesOnLaunch = true;
+            Assert.True(UpdateService.IsStartupCheckDue(settings, t0));
+
+            // 3. Periodic Update Check mode (30 / 60 / 120 days)
+            foreach (int interval in new[] { 30, 60, 120 })
+            {
+                var s = new AppSettings
+                {
+                    PeriodicUpdateCheckEnabled = true,
+                    PeriodicUpdateIntervalDays = interval
+                };
+
+                // First launch with periodic enabled: due immediately
+                Assert.True(UpdateService.IsStartupCheckDue(s, t0));
+
+                // Complete check -> writes internal timer for +interval days
+                UpdateService.RecordCompletedCheck(s, t0);
+                Assert.NotNull(s.NextScheduledUpdateCheckUtc);
+                Assert.Equal(t0.AddDays(interval), s.NextScheduledUpdateCheckUtc.Value);
+
+                // Before cooldown expires -> skipped
+                Assert.False(UpdateService.IsStartupCheckDue(s, t0.AddDays(interval - 1)));
+
+                // Once cooldown expires -> due again
+                Assert.True(UpdateService.IsStartupCheckDue(s, t0.AddDays(interval)));
+            }
+        }
     }
 }

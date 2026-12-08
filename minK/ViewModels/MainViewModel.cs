@@ -24,6 +24,7 @@ public class MainViewModel : ViewModelBase
     private readonly SettingsService _settingsService = new();
     private readonly OllamaClient _ollamaClient = new();
     private readonly DiffAndPatchService _diffService = new();
+    private readonly UpdateService _updateService = new();
 
     private AppSettings _settings;
     private DocumentTab? _activeTab;
@@ -58,9 +59,11 @@ public class MainViewModel : ViewModelBase
     public Func<Task<string?>>? PickOpenFolderDialog { get; set; }
     public Func<AppSettings, OllamaClient, Task<AppSettings?>>? ShowSettingsDialog { get; set; }
     public Func<AppSettings, Task<AppSettings?>>? ShowPreferencesDialog { get; set; }
+    public Func<UpdateReleaseInfo, bool, Task<bool>>? ShowUpdateDialog { get; set; }
     public Func<Task<(bool Confirmed, bool DontAskAgain)>>? ConfirmClearChatDialog { get; set; }
     public Action? RequestOpenDetachedPreviewWindow { get; set; }
     public Action? RequestCloseDetachedPreviewWindow { get; set; }
+    public Action? RequestGracefulShutdown { get; set; }
     public Action? ScrollChatToBottom { get; set; }
 
     public ObservableCollection<DocumentTab> Tabs { get; } = new();
@@ -69,6 +72,8 @@ public class MainViewModel : ViewModelBase
 
     public AppSettings Settings => _settings;
     public OllamaClient OllamaClient => _ollamaClient;
+    public UpdateService UpdateService => _updateService;
+    public bool HasUnsavedTabs => Tabs.Any(t => t.IsDirty);
 
     public DocumentTab? ActiveTab
     {
@@ -1500,6 +1505,40 @@ public class MainViewModel : ViewModelBase
         _settings = updated;
         await Task.Run(() => _settingsService.Save(_settings));
         await PushEditorSettingsAsync();
+    }
+
+    public async Task RunStartupUpdateCheckIfDueAsync()
+    {
+        var nowUtc = DateTimeOffset.UtcNow;
+        if (!UpdateService.IsStartupCheckDue(_settings, nowUtc))
+        {
+            return;
+        }
+
+        // Let main window layout, Monaco initialization, and startup files render with zero contention
+        await Task.Delay(1200).ConfigureAwait(false);
+
+        var result = await _updateService.CheckForUpdatesAsync().ConfigureAwait(false);
+        if (!result.ReachedServer)
+        {
+            // Silent no-op when offline
+            return;
+        }
+
+        await Dispatcher.UIThread.InvokeAsync(async () =>
+        {
+            UpdateService.RecordCompletedCheck(_settings, DateTimeOffset.UtcNow);
+            _ = Task.Run(() => _settingsService.Save(_settings));
+
+            if (result.IsUpdateAvailable && result.Release != null && ShowUpdateDialog != null)
+            {
+                bool installerLaunched = await ShowUpdateDialog(result.Release, HasUnsavedTabs);
+                if (installerLaunched)
+                {
+                    RequestGracefulShutdown?.Invoke();
+                }
+            }
+        });
     }
 
     private async Task ClearChatInteractiveAsync()
