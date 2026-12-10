@@ -49,7 +49,7 @@ namespace mink.Services
     /// </summary>
     public class UpdateService
     {
-        public const string CurrentVersion = "1.1.1";
+        public const string CurrentVersion = "1.2.0";
         public const string GitHubLatestApiUrl = "https://api.github.com/repos/blainekyle/minK/releases/latest";
         public const string GitHubLatestWebUrl = "https://github.com/blainekyle/minK/releases/latest";
 
@@ -259,9 +259,18 @@ namespace mink.Services
 
                     if (assetName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                     {
-                        bool isPreferredWinX64 = assetName.Contains("win-x64", StringComparison.OrdinalIgnoreCase) ||
-                                                 assetName.StartsWith("minK-Setup", StringComparison.OrdinalIgnoreCase);
-                        if (installerUrl == null || isPreferredWinX64)
+                        if (assetName.Contains("COAT", StringComparison.OrdinalIgnoreCase) ||
+                            assetName.Contains("Foundry", StringComparison.OrdinalIgnoreCase) ||
+                            assetName.Contains("Chat", StringComparison.OrdinalIgnoreCase) ||
+                            assetName.Contains("Companion", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        bool isExactMainInstaller = assetName.StartsWith("minK-Setup-", StringComparison.OrdinalIgnoreCase);
+                        bool isPreferredWinX64 = isExactMainInstaller ||
+                                                 assetName.Contains("win-x64", StringComparison.OrdinalIgnoreCase);
+                        if (installerUrl == null || isExactMainInstaller || (isPreferredWinX64 && !installerName.StartsWith("minK-Setup-", StringComparison.OrdinalIgnoreCase)))
                         {
                             installerUrl = downloadUrl;
                             installerName = assetName;

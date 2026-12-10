@@ -17,5 +17,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\minK\minK.csproj" />
+    <ProjectReference Include="..\minK.Coat\minK.Coat.csproj" />
   </ItemGroup>
 </Project>

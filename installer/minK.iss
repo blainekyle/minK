@@ -4,7 +4,7 @@
 
 #define MyAppName "minK"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.1"
+  #define MyAppVersion "1.2.0"
 #endif
 #define MyAppPublisher "minK"
 #define MyAppExeName "minK.exe"

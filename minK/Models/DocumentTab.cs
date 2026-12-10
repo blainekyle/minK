@@ -21,7 +21,7 @@ namespace mink.Models
         private int _base64CollapsedCount;
 
         private static readonly Regex Base64DataUriRegex = new(
-            @"data:(?:[a-zA-Z0-9.+\-\/]+(?:;[a-zA-Z0-9\-=+.]+)*)?;base64,[A-Za-z0-9+\/=_-]{9,}",
+            @"data:(?:[a-zA-Z0-9.+\-\/]+(?:\s*;\s*[a-zA-Z0-9\-=+.]+)*)?\s*;\s*base64,\s*[A-Za-z0-9+\/=_-]{9,}",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         public string Id { get; } = Guid.NewGuid().ToString("N");
@@ -34,16 +34,49 @@ namespace mink.Models
                 if (SetProperty(ref _title, value))
                 {
                     OnPropertyChanged(nameof(DisplayTitle));
+                    OnPropertyChanged(nameof(FileIcon));
+                    OnPropertyChanged(nameof(SwitcherSubtitle));
                 }
             }
         }
 
         public string DisplayTitle => _isDirty ? $"{_title} ●" : _title;
 
+        public string FileIcon => NewFileTypeCatalog.GetFileIcon(_filePath ?? _title, _language);
+
+        public string SwitcherSubtitle
+        {
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(_filePath))
+                {
+                    string dir = Path.GetDirectoryName(_filePath) ?? "";
+                    string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                    if (!string.IsNullOrEmpty(home) && dir.StartsWith(home, StringComparison.OrdinalIgnoreCase))
+                    {
+                        dir = "~" + dir[home.Length..];
+                    }
+                    if (dir.Length > 38)
+                    {
+                        dir = "…" + dir[^37..];
+                    }
+                    return string.IsNullOrEmpty(dir) ? LanguageDisplay : $"{dir} • {LanguageDisplay}";
+                }
+                return $"Unsaved • {LanguageDisplay}";
+            }
+        }
+
         public string? FilePath
         {
             get => _filePath;
-            set => SetProperty(ref _filePath, value);
+            set
+            {
+                if (SetProperty(ref _filePath, value))
+                {
+                    OnPropertyChanged(nameof(FileIcon));
+                    OnPropertyChanged(nameof(SwitcherSubtitle));
+                }
+            }
         }
 
         public string Content
@@ -78,6 +111,8 @@ namespace mink.Models
                 if (SetProperty(ref _language, value))
                 {
                     OnPropertyChanged(nameof(LanguageDisplay));
+                    OnPropertyChanged(nameof(FileIcon));
+                    OnPropertyChanged(nameof(SwitcherSubtitle));
                 }
             }
         }
@@ -182,7 +217,7 @@ namespace mink.Models
 
         public static int CountBase64Embeds(string? text)
         {
-            if (string.IsNullOrEmpty(text) || text.IndexOf(";base64,", StringComparison.OrdinalIgnoreCase) < 0)
+            if (string.IsNullOrEmpty(text) || text.IndexOf("base64,", StringComparison.OrdinalIgnoreCase) < 0)
             {
                 return 0;
             }

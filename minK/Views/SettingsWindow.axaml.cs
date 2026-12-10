@@ -3,7 +3,10 @@ using Avalonia.Interactivity;
 using Avalonia.Media;
 using mink.Models;
 using mink.Services;
+using System;
+using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Threading.Tasks;
 
 namespace mink.Views
@@ -36,6 +39,73 @@ namespace mink.Views
                 "32768" => 3,
                 _ => 1
             };
+
+            string ka = (current.Ollama.KeepAlive ?? "5m").Trim().ToLowerInvariant();
+            KeepAliveCombo.SelectedIndex = ka switch
+            {
+                "2m" => 0,
+                "15m" => 2,
+                "30m" => 3,
+                "0" or "0s" or "0m" => 4,
+                _ => 1
+            };
+
+            LaunchCoatBtn.IsVisible = FindCoatExecutablePath() != null;
+        }
+
+        private static string? FindCoatExecutablePath()
+        {
+            string baseDir = AppContext.BaseDirectory;
+            string[] candidates =
+            {
+                Path.Combine(baseDir, "minKCoat.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "minK COAT", "minKCoat.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "minK COAT", "minKCoat.exe"),
+                Path.GetFullPath(Path.Combine(baseDir, "..", "minK COAT", "minKCoat.exe"))
+            };
+
+            foreach (string path in candidates)
+            {
+                if (File.Exists(path)) return path;
+            }
+            return null;
+        }
+
+        private void OnLaunchCoatClick(object? sender, RoutedEventArgs e)
+        {
+            string? coatExe = FindCoatExecutablePath();
+            if (string.IsNullOrEmpty(coatExe)) return;
+
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = coatExe,
+                    UseShellExecute = true
+                });
+            }
+            catch
+            {
+            }
+        }
+
+        private async void OnUnloadVramClick(object? sender, RoutedEventArgs e)
+        {
+            string url = OllamaClient.NormalizeBaseUrl(BaseUrlBox.Text ?? "http://localhost:11434");
+            string model = (ModelNameBox.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(model)) return;
+
+            UnloadVramBtn.IsEnabled = false;
+            bool ok = await Task.Run(() => _ollamaClient.UnloadModelFromVramAsync(url, model));
+            UnloadVramBtn.IsEnabled = true;
+
+            ConnectionStatusText.IsVisible = true;
+            ConnectionStatusText.Foreground = ok
+                ? SolidColorBrush.Parse("#3FB950")
+                : SolidColorBrush.Parse("#F85149");
+            ConnectionStatusText.Text = ok
+                ? $"● Unloaded `{model}` from GPU VRAM on {url}."
+                : $"● Could not unload `{model}` (verify server connection).";
         }
 
         private async void OnTestConnectionClick(object? sender, RoutedEventArgs e)
@@ -62,7 +132,7 @@ namespace mink.Views
                 if (models.Count > 0)
                 {
                     string currentModel = (ModelNameBox.Text ?? "").Trim();
-                    int matchIdx = models.FindIndex(m => string.Equals(m, currentModel, System.StringComparison.OrdinalIgnoreCase));
+                    int matchIdx = models.FindIndex(m => string.Equals(m, currentModel, StringComparison.OrdinalIgnoreCase));
                     DiscoveredModelsCombo.SelectedIndex = matchIdx >= 0 ? matchIdx : 0;
                 }
             }
@@ -93,7 +163,7 @@ namespace mink.Views
             {
                 temp = 0.2;
             }
-            temp = System.Math.Clamp(temp, 0.0, 2.0);
+            temp = Math.Clamp(temp, 0.0, 2.0);
 
             int contextWindow = 8192;
             if (ContextWindowCombo.SelectedItem is ComboBoxItem item &&
@@ -102,13 +172,27 @@ namespace mink.Views
                 contextWindow = parsedCtx;
             }
 
+            string keepAlive = "5m";
+            if (KeepAliveCombo.SelectedItem is ComboBoxItem kaItem &&
+                !string.IsNullOrWhiteSpace(kaItem.Content?.ToString()))
+            {
+                keepAlive = kaItem.Content!.ToString()!.Trim();
+            }
+
+            string chosenModel = string.IsNullOrWhiteSpace(ModelNameBox.Text) ? "qwen2.5-coder:7b" : ModelNameBox.Text.Trim();
             var updated = _current.Clone();
+            if (!string.Equals(chosenModel, _current.Ollama.ModelName, StringComparison.OrdinalIgnoreCase))
+            {
+                updated.ModelCommissionedUtc ??= new System.Collections.Generic.Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
+                updated.ModelCommissionedUtc[chosenModel] = DateTimeOffset.UtcNow;
+            }
             updated.Ollama = new OllamaConfig
             {
                 BaseUrl = OllamaClient.NormalizeBaseUrl(BaseUrlBox.Text ?? "http://localhost:11434"),
-                ModelName = string.IsNullOrWhiteSpace(ModelNameBox.Text) ? "qwen2.5-coder:7b" : ModelNameBox.Text.Trim(),
+                ModelName = chosenModel,
                 Temperature = temp,
-                ContextWindow = contextWindow
+                ContextWindow = contextWindow,
+                KeepAlive = keepAlive
             };
             ResultSettings = updated;
 

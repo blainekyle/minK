@@ -3,8 +3,8 @@
         x:Class="mink.Views.SettingsWindow"
         Title="Ollama Connection — minK"
         Icon="/Assets/mink.ico"
-        Width="540"
-        Height="435"
+        Width="560"
+        Height="535"
         CanResize="False"
         WindowStartupLocation="CenterOwner"
         Background="#1E1E1E"
@@ -12,28 +12,43 @@
 
     <Grid RowDefinitions="Auto,*,Auto" Margin="20">
         <!-- Header -->
-        <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="10" Margin="0,0,0,16">
-            <Image Source="/Assets/mink-glyph.png"
-                   Height="28"
-                   Stretch="Uniform"
-                   RenderOptions.BitmapInterpolationMode="HighQuality"
-                   VerticalAlignment="Center" />
-            <StackPanel Spacing="2" VerticalAlignment="Center">
-                <TextBlock Text="Ollama Connection"
-                           FontSize="17"
-                           FontWeight="Bold"
-                           Foreground="#F0F4F8" />
-                <TextBlock Text="100% air-gapped local or LAN connection. Zero cloud endpoints or telemetry."
-                           FontSize="12"
-                           Foreground="#8A8A8A" />
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,14">
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10">
+                <Image Source="/Assets/mink-glyph.png"
+                       Height="28"
+                       Stretch="Uniform"
+                       RenderOptions.BitmapInterpolationMode="HighQuality"
+                       VerticalAlignment="Center" />
+                <StackPanel Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="Ollama Connection"
+                               FontSize="17"
+                               FontWeight="Bold"
+                               Foreground="#F0F4F8" />
+                    <TextBlock Text="100% air-gapped local or LAN connection. Zero cloud endpoints or telemetry."
+                               FontSize="12"
+                               Foreground="#8A8A8A" />
+                </StackPanel>
             </StackPanel>
-        </StackPanel>
+
+            <Button x:Name="LaunchCoatBtn"
+                    Grid.Column="1"
+                    Classes="toolbar-btn"
+                    Content="🚀 minK COAT"
+                    Padding="10,5"
+                    FontSize="12"
+                    Background="#2F281E"
+                    BorderBrush="#C8A273"
+                    BorderThickness="1"
+                    ToolTip.Tip="Open minK COAT companion to scan hardware, pull coder models, and configure minK automatically"
+                    VerticalAlignment="Center"
+                    Click="OnLaunchCoatClick" />
+        </Grid>
 
         <!-- Form Body -->
         <ScrollViewer Grid.Row="1"
                       HorizontalScrollBarVisibility="Disabled"
                       VerticalScrollBarVisibility="Auto">
-            <StackPanel Spacing="14">
+            <StackPanel Spacing="12">
                 <!-- Server URL -->
                 <Border Background="#252526" BorderBrush="#3C3C3C" BorderThickness="1" CornerRadius="5" Padding="14">
                     <StackPanel Spacing="10">
@@ -68,7 +83,7 @@
                                    IsVisible="False" />
 
                         <!-- Model Selection -->
-                        <Grid ColumnDefinitions="*,8,190" Margin="0,4,0,0">
+                        <Grid ColumnDefinitions="*,8,195" Margin="0,4,0,0">
                             <StackPanel Grid.Column="0" Spacing="4">
                                 <TextBlock Text="Model Tag" FontSize="12" Foreground="#CCCCCC" />
                                 <TextBox x:Name="ModelNameBox"
@@ -87,17 +102,17 @@
                             </StackPanel>
                         </Grid>
 
-                        <!-- Temperature & Context Window -->
-                        <Grid ColumnDefinitions="*,12,*" Margin="0,4,0,0">
+                        <!-- Temperature, Context Window, Keep-Alive -->
+                        <Grid ColumnDefinitions="*,10,*,10,*" Margin="0,4,0,0">
                             <StackPanel Grid.Column="0" Spacing="4">
-                                <TextBlock Text="Temperature (0.0 - 1.0)" FontSize="12" Foreground="#CCCCCC" />
+                                <TextBlock Text="Temperature" FontSize="12" Foreground="#CCCCCC" />
                                 <TextBox x:Name="TemperatureBox"
                                          Background="#1E1E1E"
                                          BorderBrush="#3C3C3C"
                                          FontSize="13" />
                             </StackPanel>
                             <StackPanel Grid.Column="2" Spacing="4">
-                                <TextBlock Text="Context Window (Tokens)" FontSize="12" Foreground="#CCCCCC" />
+                                <TextBlock Text="Context Window" FontSize="12" Foreground="#CCCCCC" />
                                 <ComboBox x:Name="ContextWindowCombo" HorizontalAlignment="Stretch">
                                     <ComboBoxItem Content="4096" />
                                     <ComboBoxItem Content="8192" />
@@ -105,6 +120,34 @@
                                     <ComboBoxItem Content="32768" />
                                 </ComboBox>
                             </StackPanel>
+                            <StackPanel Grid.Column="4" Spacing="4">
+                                <TextBlock Text="Idle VRAM Unload" FontSize="12" Foreground="#CCCCCC" />
+                                <ComboBox x:Name="KeepAliveCombo" HorizontalAlignment="Stretch">
+                                    <ComboBoxItem Content="2m" />
+                                    <ComboBoxItem Content="5m" />
+                                    <ComboBoxItem Content="15m" />
+                                    <ComboBoxItem Content="30m" />
+                                    <ComboBoxItem Content="0" />
+                                </ComboBox>
+                            </StackPanel>
+                        </Grid>
+
+                        <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
+                            <TextBlock Grid.Column="0"
+                                       Text="Idle VRAM Unload automatically frees GPU memory after inactivity so your GPU drops back to idle power."
+                                       FontSize="11"
+                                       Foreground="#808080"
+                                       TextWrapping="Wrap"
+                                       VerticalAlignment="Center" />
+                            <Button x:Name="UnloadVramBtn"
+                                    Grid.Column="1"
+                                    Classes="toolbar-btn"
+                                    Content="⏏ Unload VRAM Now"
+                                    Padding="10,4"
+                                    FontSize="11.5"
+                                    Margin="10,0,0,0"
+                                    Background="#2D2D30"
+                                    Click="OnUnloadVramClick" />
                         </Grid>
                     </StackPanel>
                 </Border>
@@ -116,7 +159,7 @@
                     Orientation="Horizontal"
                     HorizontalAlignment="Right"
                     Spacing="10"
-                    Margin="0,16,0,0">
+                    Margin="0,14,0,0">
             <Button Classes="toolbar-btn"
                     Content="Cancel"
                     IsCancel="True"

@@ -2,6 +2,7 @@ using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Text.Json.Serialization;
 
 namespace mink.Models
@@ -33,6 +34,90 @@ namespace mink.Models
         public bool HadTrailingNewline { get; set; } = true;
     }
 
+    public enum TeamStepState
+    {
+        Pending,
+        Running,
+        Paused,
+        Cooling,
+        Completed,
+        Skipped,
+        Failed
+    }
+
+    public class TeamPipelineStep : ObservableObject
+    {
+        private string _title = "";
+        private string _detail = "";
+        private TeamStepState _state = TeamStepState.Pending;
+
+        public string Id { get; init; } = Guid.NewGuid().ToString("N");
+
+        public string Title
+        {
+            get => _title;
+            set => SetProperty(ref _title, value);
+        }
+
+        public string Detail
+        {
+            get => _detail;
+            set
+            {
+                if (SetProperty(ref _detail, value))
+                {
+                    OnPropertyChanged(nameof(HasDetail));
+                }
+            }
+        }
+
+        public bool HasDetail => !string.IsNullOrWhiteSpace(_detail);
+
+        public TeamStepState State
+        {
+            get => _state;
+            set
+            {
+                if (SetProperty(ref _state, value))
+                {
+                    OnPropertyChanged(nameof(StatusGlyph));
+                    OnPropertyChanged(nameof(StatusBrush));
+                    OnPropertyChanged(nameof(TitleBrush));
+                }
+            }
+        }
+
+        public string StatusGlyph => _state switch
+        {
+            TeamStepState.Running => "●",
+            TeamStepState.Paused => "⏸",
+            TeamStepState.Cooling => "🌡",
+            TeamStepState.Completed => "✓",
+            TeamStepState.Skipped => "–",
+            TeamStepState.Failed => "✕",
+            _ => "○"
+        };
+
+        public IBrush StatusBrush => _state switch
+        {
+            TeamStepState.Running => SolidColorBrush.Parse("#56D4FF"),
+            TeamStepState.Paused => SolidColorBrush.Parse("#FBBF24"),
+            TeamStepState.Cooling => SolidColorBrush.Parse("#F97316"),
+            TeamStepState.Completed => SolidColorBrush.Parse("#3FB950"),
+            TeamStepState.Failed => SolidColorBrush.Parse("#F85149"),
+            _ => SolidColorBrush.Parse("#767676")
+        };
+
+        public IBrush TitleBrush => _state switch
+        {
+            TeamStepState.Running => SolidColorBrush.Parse("#FFFFFF"),
+            TeamStepState.Completed => SolidColorBrush.Parse("#D4D4D4"),
+            TeamStepState.Paused or TeamStepState.Cooling => SolidColorBrush.Parse("#FDE68A"),
+            TeamStepState.Failed => SolidColorBrush.Parse("#FFA198"),
+            _ => SolidColorBrush.Parse("#8E8E93")
+        };
+    }
+
     public class ChatTurn : ObservableObject
     {
         private string _assistantMessage = "";
@@ -43,6 +128,11 @@ namespace mink.Models
         private int _pendingHunkCount;
         private int _totalHunkCount;
         private int _revertedHunkCount;
+        private bool _isTeamPipeline;
+        private string _teamPipelineHeader = "";
+        private string _interTurnBanner = "";
+        private bool _isThermalCooling;
+        private bool _isPausedBetweenTurns;
 
         public string Id { get; } = Guid.NewGuid().ToString("N");
         public DateTime CreatedAt { get; } = DateTime.Now;
@@ -54,6 +144,45 @@ namespace mink.Models
         public string SnapshotBefore { get; set; } = "";
         public string SnapshotAfter { get; set; } = "";
         public List<DiffHunk> Hunks { get; set; } = new();
+        public ObservableCollection<TeamPipelineStep> TeamSteps { get; } = new();
+
+        public bool IsTeamPipeline
+        {
+            get => _isTeamPipeline;
+            set => SetProperty(ref _isTeamPipeline, value);
+        }
+
+        public string TeamPipelineHeader
+        {
+            get => _teamPipelineHeader;
+            set => SetProperty(ref _teamPipelineHeader, value);
+        }
+
+        public string InterTurnBanner
+        {
+            get => _interTurnBanner;
+            set
+            {
+                if (SetProperty(ref _interTurnBanner, value))
+                {
+                    OnPropertyChanged(nameof(HasInterTurnBanner));
+                }
+            }
+        }
+
+        public bool HasInterTurnBanner => !string.IsNullOrWhiteSpace(_interTurnBanner);
+
+        public bool IsThermalCooling
+        {
+            get => _isThermalCooling;
+            set => SetProperty(ref _isThermalCooling, value);
+        }
+
+        public bool IsPausedBetweenTurns
+        {
+            get => _isPausedBetweenTurns;
+            set => SetProperty(ref _isPausedBetweenTurns, value);
+        }
 
         public string AssistantMessage
         {

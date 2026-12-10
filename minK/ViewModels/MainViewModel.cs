@@ -21,12 +21,21 @@ namespace mink.ViewModels;
 
 public class MainViewModel : ViewModelBase
 {
-    private readonly SettingsService _settingsService = new();
+    public const int MaxRecentFiles = 15;
+
+    private readonly SettingsService _settingsService;
     private readonly OllamaClient _ollamaClient = new();
     private readonly DiffAndPatchService _diffService = new();
+    private readonly DocumentStructureService _structureService = new();
+    private readonly ThermalMonitorService _thermalMonitor = new();
+    private readonly ScopedTeamAgentService _scopedTeamService;
     private readonly UpdateService _updateService = new();
+    private FileSystemWatcher? _settingsWatcher;
+    private CancellationTokenSource? _settingsReloadDebounceCts;
+    private CancellationTokenSource? _thermalPollCts;
 
     private AppSettings _settings;
+    private ThermalSnapshot _latestThermalSnapshot = new(false, "None", null, null, null, false, null, null, null);
     private DocumentTab? _activeTab;
     private DocumentTab? _lastHtmlTab;
 
@@ -41,6 +50,10 @@ public class MainViewModel : ViewModelBase
     private string _chatInput = "";
     private bool _isAgentEditMode = true;
     private bool _isGenerating;
+    private bool _isTeamRunActive;
+    private bool _isTeamPauseQueued;
+    private TeamPipelineControlGate? _activeTeamGate;
+    private ChatTurn? _activeStreamingTurn;
     private bool _isOllamaOnline;
     private string _openedFolderName = "NO FOLDER OPENED";
 
@@ -63,10 +76,12 @@ public class MainViewModel : ViewModelBase
     public Func<Task<(bool Confirmed, bool DontAskAgain)>>? ConfirmClearChatDialog { get; set; }
     public Action? RequestOpenDetachedPreviewWindow { get; set; }
     public Action? RequestCloseDetachedPreviewWindow { get; set; }
+    public Action? RequestOpenTabSearchFlyout { get; set; }
     public Action? RequestGracefulShutdown { get; set; }
     public Action? ScrollChatToBottom { get; set; }
 
     public ObservableCollection<DocumentTab> Tabs { get; } = new();
+    public ObservableCollection<RecentlyClosedTabRecord> RecentlyClosedTabs { get; } = new();
     public ObservableCollection<ChatTurn> ChatTurns { get; } = new();
     public ObservableCollection<ExplorerFileItem> FolderFiles { get; } = new();
 
@@ -152,6 +167,7 @@ public class MainViewModel : ViewModelBase
             {
                 OnPropertyChanged(nameof(PreviewDarkModeButtonBg));
                 OnPropertyChanged(nameof(PreviewDarkModeButtonFg));
+                OnPropertyChanged(nameof(PreviewCanvasBackground));
                 DockedPreviewSurface?.SetDefaultBackgroundColor(_isPreviewDarkMode);
                 DetachedPreviewSurface?.SetDefaultBackgroundColor(_isPreviewDarkMode);
                 _ = RefreshPreviewImmediateAsync();
@@ -166,6 +182,10 @@ public class MainViewModel : ViewModelBase
     public IBrush PreviewDarkModeButtonFg => _isPreviewDarkMode
         ? Brushes.White
         : SolidColorBrush.Parse("#CCCCCC");
+
+    public IBrush PreviewCanvasBackground => _isPreviewDarkMode
+        ? SolidColorBrush.Parse("#1E1E1E")
+        : Brushes.White;
 
     public bool IsLivePreviewMode
     {
@@ -236,6 +256,60 @@ public class MainViewModel : ViewModelBase
     public string AgentModeLabel => _isAgentEditMode
         ? "✎ Agent Edits: ON"
         : "💬 Ask Only";
+
+    public string AgentPipelineMode => _settings.AgentPipelineMode;
+
+    public string AgentPipelineModeLabel => (_settings.AgentPipelineMode ?? "auto").ToLowerInvariant() switch
+    {
+        "single" => "⚡ Single Pass",
+        "team" => "🧩 Scoped Team",
+        _ => "✨ Auto Scope"
+    };
+
+    public string AgentPipelineModeTooltip => (_settings.AgentPipelineMode ?? "auto").ToLowerInvariant() switch
+    {
+        "single" => "Single-Pass Mode: Sends full document in one prompt (click to switch to Scoped Team)",
+        "team" => "Scoped Team Mode: Procedural census + Orchestrator + sequential chunk workers (click to switch to Auto)",
+        _ => "Auto Scope Mode: Uses Scoped Team Pipeline automatically for small (<7B) models or large files (click to switch)"
+    };
+
+    public IBrush AgentPipelineModePillBg => (_settings.AgentPipelineMode ?? "auto").ToLowerInvariant() switch
+    {
+        "team" => SolidColorBrush.Parse("#2B213A"),
+        "single" => SolidColorBrush.Parse("#252528"),
+        _ => SolidColorBrush.Parse("#19324A")
+    };
+
+    public bool IsTeamRunActive
+    {
+        get => _isTeamRunActive;
+        set
+        {
+            if (SetProperty(ref _isTeamRunActive, value))
+            {
+                OnPropertyChanged(nameof(ChatPromptWatermark));
+                OnPropertyChanged(nameof(TeamPauseButtonText));
+            }
+        }
+    }
+
+    public bool IsTeamPauseQueued
+    {
+        get => _isTeamPauseQueued;
+        set
+        {
+            if (SetProperty(ref _isTeamPauseQueued, value))
+            {
+                OnPropertyChanged(nameof(TeamPauseButtonText));
+            }
+        }
+    }
+
+    public string TeamPauseButtonText => _isTeamPauseQueued ? "▶ Resume" : "⏸ Pause Next";
+
+    public string ChatPromptWatermark => _isTeamRunActive
+        ? "Team working — type a question or steering note for the Orchestrator and press Enter..."
+        : "Ask your local model to edit active file... (Enter to send, Shift+Enter for newline)";
 
     public bool IsGenerating
     {
@@ -315,8 +389,92 @@ public class MainViewModel : ViewModelBase
             ? "Expand all inline base64 data embeds in active document"
             : "Collapse all inline base64 data embeds after declaration + first 4 payload chars";
 
+    // Live GPU Hotspot & Flame-Superimposed Thermal Indicator Properties
+    public ThermalSnapshot LatestThermalSnapshot => _latestThermalSnapshot;
+
+    public ThermalHeatLevel CurrentThermalHeatLevel =>
+        ThermalMonitorService.ClassifyHeatLevel(
+            _latestThermalSnapshot.PreferredGpuTempCelsius,
+            _settings.ThermalPauseCelsius);
+
+    public bool HasGpuTempReading => _latestThermalSnapshot.PreferredGpuTempCelsius.HasValue;
+
+    public string GpuTempBadgeText => _latestThermalSnapshot.PreferredGpuTempCelsius.HasValue
+        ? $"{Math.Round(_latestThermalSnapshot.PreferredGpuTempCelsius.Value):0}°C"
+        : "";
+
+    public IBrush ThermalFlameOuterBrush => CurrentThermalHeatLevel switch
+    {
+        ThermalHeatLevel.Hot => SolidColorBrush.Parse("#EF4444"),
+        ThermalHeatLevel.Warm => SolidColorBrush.Parse("#FACC15"),
+        _ => HasGpuTempReading
+            ? SolidColorBrush.Parse("#8E96A4")
+            : SolidColorBrush.Parse("#68707C")
+    };
+
+    public IBrush ThermalFlameInnerBrush => CurrentThermalHeatLevel switch
+    {
+        ThermalHeatLevel.Hot => SolidColorBrush.Parse("#FCA5A5"),
+        ThermalHeatLevel.Warm => SolidColorBrush.Parse("#FEF08A"),
+        _ => HasGpuTempReading
+            ? SolidColorBrush.Parse("#CBD5E1")
+            : SolidColorBrush.Parse("#94A3B8")
+    };
+
+    public IBrush GpuTempTextBrush => CurrentThermalHeatLevel switch
+    {
+        ThermalHeatLevel.Hot => SolidColorBrush.Parse("#FCA5A5"),
+        ThermalHeatLevel.Warm => SolidColorBrush.Parse("#FDE047"),
+        _ => SolidColorBrush.Parse("#D6DEE8")
+    };
+
+    public IBrush ThermalBadgeBackgroundBrush => CurrentThermalHeatLevel switch
+    {
+        ThermalHeatLevel.Hot => SolidColorBrush.Parse("#36181A"),
+        ThermalHeatLevel.Warm => SolidColorBrush.Parse("#332914"),
+        _ => SolidColorBrush.Parse("#26272B")
+    };
+
+    public IBrush ThermalBadgeBorderBrush => CurrentThermalHeatLevel switch
+    {
+        ThermalHeatLevel.Hot => SolidColorBrush.Parse("#DC2626"),
+        ThermalHeatLevel.Warm => SolidColorBrush.Parse("#CA8A04"),
+        _ => SolidColorBrush.Parse("#464952")
+    };
+
+    public string ThermalIndicatorTooltip
+    {
+        get
+        {
+            if (!_latestThermalSnapshot.HasTemperatureSensor || !_latestThermalSnapshot.PreferredGpuTempCelsius.HasValue)
+            {
+                string hint = _latestThermalSnapshot.DiagnosticHint ?? "Open MSI Afterburner or enable HWiNFO Shared Memory for GPU Hotspot readings";
+                return $"GPU Thermal Monitor (Idle / Cool)\n{hint}\nClick to configure Thermal Guard in Preferences.";
+            }
+
+            string stateLabel = CurrentThermalHeatLevel switch
+            {
+                ThermalHeatLevel.Hot => "Hot",
+                ThermalHeatLevel.Warm => "Warm",
+                _ => "Cool"
+            };
+
+            string guardNote = _settings.ThermalGuardEnabled
+                ? $"Thermal Guard: ON (Pause > {_settings.ThermalPauseCelsius}°C, Cool to {_settings.ThermalResumeCelsius}°C)"
+                : $"Thermal Guard: Optional (Hot threshold {_settings.ThermalPauseCelsius}°C — click to configure)";
+
+            return $"{_latestThermalSnapshot.FormatSummary()}  [{stateLabel}]\n{guardNote}";
+        }
+    }
+
+    public bool HasRecentFiles => GetRecentFileEntries().Count > 0;
+
     // Commands
     public IRelayCommand NewFileCommand { get; }
+    public IRelayCommand<string?> CreateNewTabOfTypeCommand { get; }
+    public IRelayCommand<string?> OpenRecentFileCommand { get; }
+    public IRelayCommand ClearRecentFilesCommand { get; }
+    public IRelayCommand ReopenLastClosedTabCommand { get; }
     public IAsyncRelayCommand OpenFileCommand { get; }
     public IAsyncRelayCommand OpenFolderCommand { get; }
     public IAsyncRelayCommand SaveFileCommand { get; }
@@ -335,6 +493,10 @@ public class MainViewModel : ViewModelBase
     public IAsyncRelayCommand RefreshPreviewCommand { get; }
     public IRelayCommand DetachPreviewCommand { get; }
     public IRelayCommand ToggleAgentEditModeCommand { get; }
+    public IRelayCommand CycleAgentPipelineModeCommand { get; }
+    public IRelayCommand ToggleTeamPauseCommand { get; }
+    public IRelayCommand InjectTeamNoteCommand { get; }
+    public IRelayCommand BypassThermalWaitCommand { get; }
     public IAsyncRelayCommand SendPromptCommand { get; }
     public IRelayCommand StopGenerationCommand { get; }
     public IAsyncRelayCommand ClearChatCommand { get; }
@@ -348,8 +510,12 @@ public class MainViewModel : ViewModelBase
     public IRelayCommand RestoreActiveTabTurnCommand { get; }
     public IRelayCommand<string?> SetActiveLanguageCommand { get; }
 
-    public MainViewModel()
+    public MainViewModel(SettingsService? settingsService = null)
     {
+        _settingsService = settingsService ?? new SettingsService();
+        _ollamaClient.CommissionedModelsProvider = () =>
+            ModelWarmupCoordinator.ReadCommissionedMapFromSettingsFile(_settingsService.SettingsFilePath);
+        _scopedTeamService = new ScopedTeamAgentService(_ollamaClient, _structureService, _diffService, _thermalMonitor);
         _settings = _settingsService.Load();
         _isLivePreviewMode = _settings.DefaultLivePreview;
         _userPreferredPreviewOpen = _settings.ShowPreviewOnStartup;
@@ -357,13 +523,17 @@ public class MainViewModel : ViewModelBase
         _isChatVisible = _settings.ShowAgentOnStartup;
 
         NewFileCommand = new RelayCommand(CreateNewUntitledTab);
+        CreateNewTabOfTypeCommand = new RelayCommand<string?>(CreateNewUntitledTabForType);
+        OpenRecentFileCommand = new RelayCommand<string?>(OpenRecentFile);
+        ClearRecentFilesCommand = new RelayCommand(ClearRecentFiles);
+        ReopenLastClosedTabCommand = new RelayCommand(ReopenLastClosedTab);
         OpenFileCommand = new AsyncRelayCommand(OpenFilesInteractiveAsync);
         OpenFolderCommand = new AsyncRelayCommand(OpenFolderInteractiveAsync);
         SaveFileCommand = new AsyncRelayCommand(SaveActiveFileAsync);
         SaveFileAsCommand = new AsyncRelayCommand(SaveActiveFileAsAsync);
         CloseTabCommand = new RelayCommand<DocumentTab?>(CloseTab);
         SelectTabCommand = new RelayCommand<DocumentTab?>(tab => { if (tab != null) ActiveTab = tab; });
-        OpenExplorerFileCommand = new RelayCommand<ExplorerFileItem?>(item => { if (item != null) OpenFileFromPath(item.FullPath); });
+        OpenExplorerFileCommand = new RelayCommand<ExplorerFileItem?>(item => { if (item != null) OpenFileReplacingWelcomeIfUntouched(item.FullPath); });
         FormatDocumentCommand = new RelayCommand(() => _ = SendToEditorAsync(new { type = "formatDocument" }));
         ToggleAllBase64Command = new RelayCommand(ToggleAllBase64InActiveTab);
         ToggleExplorerCommand = new RelayCommand(() => IsExplorerVisible = !IsExplorerVisible);
@@ -375,6 +545,10 @@ public class MainViewModel : ViewModelBase
         RefreshPreviewCommand = new AsyncRelayCommand(RefreshPreviewImmediateAsync);
         DetachPreviewCommand = new RelayCommand(DetachPreviewToWindow);
         ToggleAgentEditModeCommand = new RelayCommand(() => IsAgentEditMode = !IsAgentEditMode);
+        CycleAgentPipelineModeCommand = new RelayCommand(CycleAgentPipelineMode);
+        ToggleTeamPauseCommand = new RelayCommand(ToggleTeamPauseBetweenTurns);
+        InjectTeamNoteCommand = new RelayCommand(InjectNoteIntoActiveTeamRun);
+        BypassThermalWaitCommand = new RelayCommand(() => _activeTeamGate?.BypassThermalHoldOnce());
         SendPromptCommand = new AsyncRelayCommand(SendPromptAsync);
         StopGenerationCommand = new RelayCommand(() => _generationCts?.Cancel());
         ClearChatCommand = new AsyncRelayCommand(ClearChatInteractiveAsync);
@@ -389,6 +563,7 @@ public class MainViewModel : ViewModelBase
         SetActiveLanguageCommand = new RelayCommand<string?>(SetActiveLanguage);
 
         CreateStarterWelcomeTab();
+        StartSettingsHotReloadWatcher();
         _ = CheckOllamaStatusAsync();
     }
 
@@ -400,7 +575,7 @@ public class MainViewModel : ViewModelBase
 
         string monacoRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot", "monaco");
         EditorSurface.MapLocalFolder("mink.editor", monacoRoot);
-        _ = EditorSurface.NavigateAsync("https://mink.editor/index.html");
+        _ = EditorSurface.NavigateAsync($"https://mink.editor/index.html?v={UpdateService.CurrentVersion}");
     }
 
     public void AttachDockedPreviewSurface(IWebSurface surface)
@@ -570,16 +745,237 @@ public class MainViewModel : ViewModelBase
 
     public void CreateNewUntitledTab()
     {
+        CreateNewUntitledTabForType(null);
+    }
+
+    public void CreateNewUntitledTabForType(string? typeKey)
+    {
+        var spec = NewFileTypeCatalog.ResolveByKeyOrDefault(typeKey, _settings.FileTypeUsageCounts);
+        RecordFileTypeUsage(spec.TypeKey, persistSettings: true);
+
+        int num = _untitledCounter++;
+        string title = spec.DefaultExtension.StartsWith(".", StringComparison.Ordinal)
+            ? $"untitled-{num}{spec.DefaultExtension}"
+            : $"{spec.DefaultExtension}-{num}";
+
         var tab = new DocumentTab
         {
-            Title = $"untitled-{_untitledCounter++}.html",
-            Language = "html",
+            Title = title,
+            Language = spec.MonacoLanguage,
             SavedContent = "",
             Content = "",
             IsDirty = false
         };
         Tabs.Add(tab);
         ActiveTab = tab;
+    }
+
+    private void CreateFallbackEmptyTab()
+    {
+        var spec = NewFileTypeCatalog.ResolveByKeyOrDefault(null, _settings.FileTypeUsageCounts);
+        int num = _untitledCounter++;
+        string title = spec.DefaultExtension.StartsWith(".", StringComparison.Ordinal)
+            ? $"untitled-{num}{spec.DefaultExtension}"
+            : $"{spec.DefaultExtension}-{num}";
+
+        var tab = new DocumentTab
+        {
+            Title = title,
+            Language = spec.MonacoLanguage,
+            SavedContent = "",
+            Content = "",
+            IsDirty = false
+        };
+        Tabs.Add(tab);
+        ActiveTab = tab;
+    }
+
+    public IReadOnlyList<NewFileTypeOption> GetOrderedNewFileTypes()
+        => NewFileTypeCatalog.GetOrdered(_settings.FileTypeUsageCounts);
+
+    public IReadOnlyList<RecentFileMenuEntry> GetRecentFileEntries()
+    {
+        var list = new List<RecentFileMenuEntry>();
+        if (_settings.RecentFiles == null || _settings.RecentFiles.Count == 0)
+        {
+            return list;
+        }
+
+        foreach (string rawPath in _settings.RecentFiles)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath)) continue;
+            if (!File.Exists(rawPath)) continue;
+
+            string fileName = Path.GetFileName(rawPath);
+            string dir = Path.GetDirectoryName(rawPath) ?? "";
+            string shortDir = ShortenDirectoryForMenu(dir);
+            string icon = NewFileTypeCatalog.GetFileIcon(rawPath);
+            list.Add(new RecentFileMenuEntry(rawPath, fileName, shortDir, icon));
+        }
+        return list;
+    }
+
+    public void OpenRecentFile(string? fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath)) return;
+
+        if (!File.Exists(fullPath))
+        {
+            _settings.RecentFiles?.RemoveAll(p => string.Equals(p, fullPath, StringComparison.OrdinalIgnoreCase));
+            OnPropertyChanged(nameof(HasRecentFiles));
+            QueueSaveSettings();
+            return;
+        }
+
+        OpenFileReplacingWelcomeIfUntouched(fullPath);
+    }
+
+    public void ClearRecentFiles()
+    {
+        _settings.RecentFiles = new List<string>();
+        OnPropertyChanged(nameof(HasRecentFiles));
+        QueueSaveSettings();
+    }
+
+    private void OpenFileReplacingWelcomeIfUntouched(string fullPath)
+    {
+        var starter = (Tabs.Count == 1 && Tabs[0].FilePath == null && !Tabs[0].IsDirty && Tabs[0].Title == "index.html")
+            ? Tabs[0]
+            : null;
+
+        OpenFileFromPath(fullPath);
+
+        if (starter != null && Tabs.Count > 1 && Tabs.Contains(starter))
+        {
+            CloseTabCore(starter, recordInRecentlyClosed: false);
+        }
+    }
+
+    private void RecordRecentFileAndUsage(string fullPath, string? monacoLanguage = null)
+    {
+        try
+        {
+            string normalized = Path.GetFullPath(fullPath);
+            _settings.RecentFiles ??= new List<string>();
+            _settings.RecentFiles.RemoveAll(p => string.Equals(p, normalized, StringComparison.OrdinalIgnoreCase));
+            _settings.RecentFiles.Insert(0, normalized);
+            if (_settings.RecentFiles.Count > MaxRecentFiles)
+            {
+                _settings.RecentFiles.RemoveRange(MaxRecentFiles, _settings.RecentFiles.Count - MaxRecentFiles);
+            }
+
+            string typeKey = NewFileTypeCatalog.InferTypeKey(normalized, monacoLanguage);
+            RecordFileTypeUsage(typeKey, persistSettings: false);
+
+            OnPropertyChanged(nameof(HasRecentFiles));
+            QueueSaveSettings();
+        }
+        catch
+        {
+        }
+    }
+
+    private void RecordFileTypeUsage(string? typeKey, bool persistSettings)
+    {
+        if (string.IsNullOrWhiteSpace(typeKey)) return;
+        string key = typeKey.Trim().ToLowerInvariant();
+        _settings.FileTypeUsageCounts ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        int existing = 0;
+        string? matchingKey = _settings.FileTypeUsageCounts.Keys
+            .FirstOrDefault(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
+        if (matchingKey != null)
+        {
+            existing = Math.Max(0, _settings.FileTypeUsageCounts[matchingKey]);
+            _settings.FileTypeUsageCounts.Remove(matchingKey);
+        }
+
+        _settings.FileTypeUsageCounts[key] = existing + 1;
+
+        if (persistSettings)
+        {
+            QueueSaveSettings();
+        }
+    }
+
+    private void QueueSaveSettings()
+    {
+        var snapshot = _settings.Clone();
+        _ = Task.Run(() =>
+        {
+            try { _settingsService.Save(snapshot); } catch { }
+        });
+    }
+
+    private static string ShortenDirectoryForMenu(string dir)
+    {
+        if (string.IsNullOrEmpty(dir)) return "";
+        string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrEmpty(userHome) &&
+            dir.StartsWith(userHome, StringComparison.OrdinalIgnoreCase))
+        {
+            dir = "~" + dir[userHome.Length..];
+        }
+
+        if (dir.Length <= 44) return dir;
+        return "…" + dir[^43..];
+    }
+
+    public void ApplyThermalSnapshot(ThermalSnapshot snapshot)
+    {
+        _latestThermalSnapshot = snapshot;
+        NotifyThermalIndicatorProperties();
+    }
+
+    private void NotifyThermalIndicatorProperties()
+    {
+        OnPropertyChanged(nameof(LatestThermalSnapshot));
+        OnPropertyChanged(nameof(CurrentThermalHeatLevel));
+        OnPropertyChanged(nameof(HasGpuTempReading));
+        OnPropertyChanged(nameof(GpuTempBadgeText));
+        OnPropertyChanged(nameof(ThermalFlameOuterBrush));
+        OnPropertyChanged(nameof(ThermalFlameInnerBrush));
+        OnPropertyChanged(nameof(GpuTempTextBrush));
+        OnPropertyChanged(nameof(ThermalBadgeBackgroundBrush));
+        OnPropertyChanged(nameof(ThermalBadgeBorderBrush));
+        OnPropertyChanged(nameof(ThermalIndicatorTooltip));
+    }
+
+    public void StartLiveThermalPolling()
+    {
+        StopLiveThermalPolling();
+        var cts = new CancellationTokenSource();
+        _thermalPollCts = cts;
+        var ct = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var initial = _thermalMonitor.ReadCurrentSnapshot();
+                await Dispatcher.UIThread.InvokeAsync(() => ApplyThermalSnapshot(initial));
+
+                using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+                while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+                {
+                    var snap = _thermalMonitor.ReadCurrentSnapshot();
+                    await Dispatcher.UIThread.InvokeAsync(() => ApplyThermalSnapshot(snap));
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch
+            {
+            }
+        }, ct);
+    }
+
+    public void StopLiveThermalPolling()
+    {
+        _thermalPollCts?.Cancel();
+        _thermalPollCts?.Dispose();
+        _thermalPollCts = null;
     }
 
     public void OpenStartupFiles(string[]? args)
@@ -621,7 +1017,7 @@ public class MainViewModel : ViewModelBase
 
         if (openedFile && starter != null && Tabs.Count > 1 && Tabs.Contains(starter))
         {
-            CloseTab(starter);
+            CloseTabCore(starter, recordInRecentlyClosed: false);
         }
     }
 
@@ -640,7 +1036,7 @@ public class MainViewModel : ViewModelBase
             }
             if (Tabs.Count > 1)
             {
-                CloseTab(starter);
+                CloseTabCore(starter, recordInRecentlyClosed: false);
             }
             return;
         }
@@ -660,6 +1056,32 @@ public class MainViewModel : ViewModelBase
             string.Equals(t.FilePath, fullPath, StringComparison.OrdinalIgnoreCase));
         if (existing != null)
         {
+            if (exists && !existing.IsDirty)
+            {
+                try
+                {
+                    var refreshed = DocumentTab.FromDisk(fullPath);
+                    if (existing.Content != refreshed.Content)
+                    {
+                        existing.SavedContent = refreshed.SavedContent;
+                        existing.Content = refreshed.Content;
+                        existing.Base64BlobCount = refreshed.Base64BlobCount;
+                        _ = SendToEditorAsync(new { type = "closeTab", tabId = existing.Id });
+                        if (ActiveTab == existing)
+                        {
+                            _ = SyncActiveTabToMonacoAsync(existing);
+                            _ = RefreshPreviewImmediateAsync();
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+            if (exists)
+            {
+                RecordRecentFileAndUsage(fullPath, existing.Language);
+            }
             ActiveTab = existing;
             return;
         }
@@ -669,7 +1091,32 @@ public class MainViewModel : ViewModelBase
             var tab = exists
                 ? DocumentTab.FromDisk(fullPath)
                 : DocumentTab.ForNewPath(fullPath);
+
+            // If opening a companion JS/CSS chat snippet whose linked host HTML snippet isn't open yet,
+            // load the linked HTML host tab in the background so Live Preview works immediately.
+            if (tab.IsWebCompanion)
+            {
+                string? linkedHtmlPath = ChatSnippetManifestService.TryGetLinkedHostHtmlPath(fullPath);
+                if (!string.IsNullOrEmpty(linkedHtmlPath) &&
+                    !Tabs.Any(t => string.Equals(t.FilePath, linkedHtmlPath, StringComparison.OrdinalIgnoreCase)))
+                {
+                    try
+                    {
+                        var hostHtmlTab = DocumentTab.FromDisk(linkedHtmlPath);
+                        Tabs.Add(hostHtmlTab);
+                        _lastHtmlTab = hostHtmlTab;
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+
             Tabs.Add(tab);
+            if (exists)
+            {
+                RecordRecentFileAndUsage(fullPath, tab.Language);
+            }
             ActiveTab = tab;
         }
         catch
@@ -798,6 +1245,7 @@ public class MainViewModel : ViewModelBase
 
         tab.MarkSaved(targetPath);
         _saveRevision++;
+        RecordRecentFileAndUsage(targetPath, tab.Language);
 
         if (tab.Language == "html")
         {
@@ -811,10 +1259,43 @@ public class MainViewModel : ViewModelBase
 
     private void CloseTab(DocumentTab? tab)
     {
+        CloseTabCore(tab, recordInRecentlyClosed: true);
+    }
+
+    private void CloseTabCore(DocumentTab? tab, bool recordInRecentlyClosed)
+    {
         if (tab == null) return;
 
         int idx = Tabs.IndexOf(tab);
         if (idx < 0) return;
+
+        if (recordInRecentlyClosed &&
+            (!string.IsNullOrWhiteSpace(tab.FilePath) || !string.IsNullOrWhiteSpace(tab.Content)))
+        {
+            if (!string.IsNullOrWhiteSpace(tab.FilePath))
+            {
+                for (int i = RecentlyClosedTabs.Count - 1; i >= 0; i--)
+                {
+                    if (string.Equals(RecentlyClosedTabs[i].FilePath, tab.FilePath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        RecentlyClosedTabs.RemoveAt(i);
+                    }
+                }
+            }
+
+            RecentlyClosedTabs.Insert(0, new RecentlyClosedTabRecord(
+                Guid.NewGuid().ToString("N"),
+                tab.Title,
+                tab.FilePath,
+                tab.Language,
+                tab.Content ?? "",
+                DateTimeOffset.UtcNow));
+
+            while (RecentlyClosedTabs.Count > MaxRecentFiles)
+            {
+                RecentlyClosedTabs.RemoveAt(RecentlyClosedTabs.Count - 1);
+            }
+        }
 
         _ = SendToEditorAsync(new { type = "closeTab", tabId = tab.Id });
         Tabs.RemoveAt(idx);
@@ -826,7 +1307,7 @@ public class MainViewModel : ViewModelBase
 
         if (Tabs.Count == 0)
         {
-            CreateNewUntitledTab();
+            CreateFallbackEmptyTab();
         }
         else if (ActiveTab == tab)
         {
@@ -841,10 +1322,94 @@ public class MainViewModel : ViewModelBase
         }
     }
 
+    public void ReopenLastClosedTab()
+    {
+        if (RecentlyClosedTabs.Count > 0)
+        {
+            ReopenClosedTab(RecentlyClosedTabs[0]);
+        }
+    }
+
+    public void ReopenClosedTab(RecentlyClosedTabRecord? record)
+    {
+        if (record == null) return;
+        RecentlyClosedTabs.Remove(record);
+
+        if (!string.IsNullOrWhiteSpace(record.FilePath) && File.Exists(record.FilePath))
+        {
+            OpenFileReplacingWelcomeIfUntouched(record.FilePath);
+            return;
+        }
+
+        var restored = new DocumentTab
+        {
+            Title = record.Title,
+            FilePath = record.FilePath,
+            Language = record.Language,
+            SavedContent = string.IsNullOrEmpty(record.FilePath) ? "" : record.LastContentSnapshot,
+            Content = record.LastContentSnapshot,
+            Base64BlobCount = DocumentTab.CountBase64Embeds(record.LastContentSnapshot)
+        };
+        if (string.IsNullOrEmpty(record.FilePath) && string.IsNullOrEmpty(record.LastContentSnapshot))
+        {
+            restored.IsDirty = false;
+        }
+
+        Tabs.Add(restored);
+        ActiveTab = restored;
+    }
+
+    public (IReadOnlyList<DocumentTab> OpenMatches, IReadOnlyList<RecentlyClosedTabRecord> ClosedMatches) QueryTabSwitcher(string? searchQuery)
+    {
+        string q = (searchQuery ?? "").Trim();
+        bool hasQuery = q.Length > 0;
+
+        var openMatches = Tabs
+            .Where(t => !hasQuery ||
+                        t.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                        (t.FilePath != null && t.FilePath.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                        t.LanguageDisplay.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var closedPool = new List<RecentlyClosedTabRecord>(RecentlyClosedTabs);
+
+        // Supplement with recent files from disk that aren't currently open or already in RecentlyClosedTabs
+        foreach (var rec in GetRecentFileEntries())
+        {
+            bool isOpen = Tabs.Any(t => string.Equals(t.FilePath, rec.FullPath, StringComparison.OrdinalIgnoreCase));
+            bool inClosed = closedPool.Any(c => string.Equals(c.FilePath, rec.FullPath, StringComparison.OrdinalIgnoreCase));
+            if (!isOpen && !inClosed)
+            {
+                DateTimeOffset diskWriteUtc = DateTimeOffset.UtcNow;
+                try { diskWriteUtc = File.GetLastWriteTimeUtc(rec.FullPath); } catch { }
+                closedPool.Add(new RecentlyClosedTabRecord(
+                    "disk:" + rec.FullPath,
+                    rec.FileName,
+                    rec.FullPath,
+                    NewFileTypeCatalog.InferTypeKey(rec.FullPath),
+                    "",
+                    diskWriteUtc));
+            }
+        }
+
+        var closedMatches = closedPool
+            .Where(c => !Tabs.Any(t => !string.IsNullOrEmpty(c.FilePath) &&
+                                       string.Equals(t.FilePath, c.FilePath, StringComparison.OrdinalIgnoreCase)))
+            .Where(c => !hasQuery ||
+                        c.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                        (c.FilePath != null && c.FilePath.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                        c.Language.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .Take(12)
+            .ToList();
+
+        return (openMatches, closedMatches);
+    }
+
     private void SetActiveLanguage(string? language)
     {
         if (_activeTab == null || string.IsNullOrWhiteSpace(language)) return;
         _activeTab.Language = language;
+        RecordFileTypeUsage(NewFileTypeCatalog.InferTypeKey(_activeTab.Title, language), persistSettings: true);
         if (language == "html")
         {
             _lastHtmlTab = _activeTab;
@@ -920,12 +1485,12 @@ public class MainViewModel : ViewModelBase
         });
     }
 
-    private async Task SendToEditorAsync(object messageObject)
+    private Task SendToEditorAsync(object messageObject)
     {
         var surface = EditorSurface;
-        if (surface == null) return;
-        string json = await Task.Run(() => JsonSerializer.Serialize(messageObject));
-        await surface.PostJsonMessageAsync(json);
+        if (surface == null) return Task.CompletedTask;
+        string json = JsonSerializer.Serialize(messageObject);
+        return surface.PostJsonMessageAsync(json);
     }
 
     private void HandleEditorWebMessage(string rawJson)
@@ -998,6 +1563,8 @@ public class MainViewModel : ViewModelBase
                         case "saveAs": _ = SaveActiveFileAsAsync(); break;
                         case "openFile": _ = OpenFilesInteractiveAsync(); break;
                         case "newFile": CreateNewUntitledTab(); break;
+                        case "reopenClosedTab": ReopenLastClosedTab(); break;
+                        case "searchTabs": RequestOpenTabSearchFlyout?.Invoke(); break;
                         case "toggleExplorer": IsExplorerVisible = !IsExplorerVisible; break;
                         case "openPreferences": _ = OpenPreferencesAsync(); break;
                     }
@@ -1218,6 +1785,18 @@ public class MainViewModel : ViewModelBase
 
         if (_activeTab.IsWebCompanion)
         {
+            string? linkedHtmlPath = ChatSnippetManifestService.TryGetLinkedHostHtmlPath(_activeTab.FilePath);
+            if (!string.IsNullOrEmpty(linkedHtmlPath))
+            {
+                var linkedTab = Tabs.FirstOrDefault(t =>
+                    string.Equals(t.FilePath, linkedHtmlPath, StringComparison.OrdinalIgnoreCase) &&
+                    t.Language == "html");
+                if (linkedTab != null)
+                {
+                    return linkedTab;
+                }
+            }
+
             if (_lastHtmlTab != null && Tabs.Contains(_lastHtmlTab) && _lastHtmlTab.Language == "html")
             {
                 return _lastHtmlTab;
@@ -1327,17 +1906,28 @@ public class MainViewModel : ViewModelBase
         }
 
         // 2. HTML / SVG Document Preview
+        var openTabSnapshots = Tabs
+            .Where(s => s != targetTab &&
+                        !string.IsNullOrWhiteSpace(s.Title) &&
+                        s.Language is "css" or "scss" or "less" or "javascript" or "typescript")
+            .Select(s => (
+                s.Title,
+                s.FilePath,
+                NormalizedLanguage: s.Language is "javascript" or "typescript" ? "javascript" : "css",
+                s.Content,
+                s.SavedContent))
+            .ToList();
+
         if (_isLivePreviewMode)
         {
             string rawHtml = targetTab.Content;
             bool dark = _isPreviewDarkMode;
-            var siblingSnapshots = Tabs
-                .Where(s => s != targetTab && !string.IsNullOrWhiteSpace(s.Title) && s.Language is "css" or "javascript")
-                .Select(s => (s.Title, s.Language, s.Content))
-                .ToList();
 
             string liveHtml = await Task.Run(() =>
-                BuildLivePreviewHtmlOffThread(rawHtml, siblingSnapshots, hasAssetDir, dark));
+            {
+                var companions = BuildCompanionAliasListOffThread(filePath, openTabSnapshots, useLiveTabContent: true);
+                return BuildLivePreviewHtml(rawHtml, companions, hasAssetDir, dark);
+            });
 
             await surface.NavigateToStringAsync(liveHtml);
         }
@@ -1345,17 +1935,32 @@ public class MainViewModel : ViewModelBase
         {
             if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
             {
-                string dir = Path.GetDirectoryName(filePath)!;
-                string fileName = Path.GetFileName(filePath);
-                surface.MapLocalFolder("mink.saved", dir);
-                await surface.NavigateAsync($"https://mink.saved/{Uri.EscapeDataString(fileName)}?rev={_saveRevision}");
+                bool dark = _isPreviewDarkMode;
+                var manifestLinks = ChatSnippetManifestService.GetLinkedCompanionsForHtml(filePath);
+                if (manifestLinks.Count > 0)
+                {
+                    string renderedSaved = await Task.Run(() =>
+                    {
+                        string diskHtml = SafeReadFileText(filePath) ?? targetTab.SavedContent;
+                        var savedCompanions = BuildCompanionAliasListOffThread(filePath, openTabSnapshots, useLiveTabContent: false);
+                        return BuildLivePreviewHtml(diskHtml, savedCompanions, injectAssetBaseTag: true, dark);
+                    });
+                    await surface.NavigateToStringAsync(renderedSaved);
+                }
+                else
+                {
+                    string dir = Path.GetDirectoryName(filePath)!;
+                    string fileName = Path.GetFileName(filePath);
+                    surface.MapLocalFolder("mink.saved", dir);
+                    await surface.NavigateAsync($"https://mink.saved/{Uri.EscapeDataString(fileName)}?rev={_saveRevision}");
+                }
             }
             else if (!string.IsNullOrEmpty(targetTab.SavedContent))
             {
                 string saved = targetTab.SavedContent;
                 bool dark = _isPreviewDarkMode;
                 string renderedSaved = await Task.Run(() =>
-                    BuildLivePreviewHtmlOffThread(saved, new List<(string, string, string)>(), hasAssetDir, dark));
+                    BuildLivePreviewHtml(saved, Array.Empty<(string, string, string)>(), hasAssetDir, dark));
                 await surface.NavigateToStringAsync(renderedSaved);
             }
             else
@@ -1367,9 +1972,76 @@ public class MainViewModel : ViewModelBase
         }
     }
 
-    private static string BuildLivePreviewHtmlOffThread(
+    private static List<(string Alias, string Language, string Content)> BuildCompanionAliasListOffThread(
+        string? htmlFilePath,
+        List<(string Title, string? FilePath, string NormalizedLanguage, string Content, string SavedContent)> openTabs,
+        bool useLiveTabContent)
+    {
+        var byAlias = new Dictionary<string, (string Alias, string Language, string Content)>(StringComparer.OrdinalIgnoreCase);
+
+        // 1. Standard open sibling tabs matched by their actual tab filename (e.g. style.css, script.js)
+        if (useLiveTabContent)
+        {
+            foreach (var tab in openTabs)
+            {
+                byAlias[tab.Title] = (tab.Title, tab.NormalizedLanguage, tab.Content);
+            }
+        }
+
+        // 2. Chat snippet relational manifest companions (resolves virtual aliases like "script.js" or "style.css"
+        //    to snippet-<group>-<n>.js/.css whether open in a tab or sitting alongside on disk, ordered so newer overrides win)
+        var linkedCompanions = ChatSnippetManifestService.GetLinkedCompanionsForHtml(htmlFilePath);
+        foreach (var comp in linkedCompanions)
+        {
+            var matchingOpenTab = openTabs.FirstOrDefault(t =>
+                !string.IsNullOrEmpty(t.FilePath) &&
+                string.Equals(t.FilePath, comp.DiskFullPath, StringComparison.OrdinalIgnoreCase));
+
+            string? resolvedContent = null;
+            if (useLiveTabContent)
+            {
+                resolvedContent = matchingOpenTab.Title != null
+                    ? matchingOpenTab.Content
+                    : SafeReadFileText(comp.DiskFullPath);
+            }
+            else
+            {
+                resolvedContent = SafeReadFileText(comp.DiskFullPath) ??
+                                  (matchingOpenTab.Title != null ? matchingOpenTab.SavedContent : null);
+            }
+
+            if (resolvedContent == null) continue;
+
+            foreach (string alias in comp.VirtualAliases)
+            {
+                if (!string.IsNullOrWhiteSpace(alias))
+                {
+                    byAlias[alias] = (alias, comp.NormalizedLanguage, resolvedContent);
+                }
+            }
+        }
+
+        return byAlias.Values.ToList();
+    }
+
+    private static string? SafeReadFileText(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var sr = new StreamReader(fs, detectEncodingFromByteOrderMarks: true);
+            return sr.ReadToEnd();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static string BuildLivePreviewHtml(
         string html,
-        List<(string Title, string Language, string Content)> siblings,
+        IReadOnlyList<(string Title, string Language, string Content)> siblings,
         bool injectAssetBaseTag,
         bool isDarkMode = false)
     {
@@ -1377,25 +2049,30 @@ public class MainViewModel : ViewModelBase
         {
             if (sibling.Language == "css")
             {
-                string pattern = $@"<link\b[^>]*href\s*=\s*[""'](?:\./)?{Regex.Escape(sibling.Title)}[""'][^>]*/?>";
+                string pattern = $@"<link\b[^>]*href\s*=\s*[""'](?:\./|/)?{Regex.Escape(sibling.Title)}(?:[?#][^""']*)?[""'][^>]*/?>";
                 if (Regex.IsMatch(html, pattern, RegexOptions.IgnoreCase))
                 {
                     html = Regex.Replace(
                         html,
                         pattern,
-                        _ => $"<style>/* Live Tab: {sibling.Title} */\n{sibling.Content}\n</style>",
+                        _ => $"<style>/* Live Companion: {sibling.Title} */\n{sibling.Content}\n</style>",
                         RegexOptions.IgnoreCase);
                 }
             }
             else if (sibling.Language == "javascript")
             {
-                string pattern = $@"<script\b[^>]*src\s*=\s*[""'](?:\./)?{Regex.Escape(sibling.Title)}[""'][^>]*>\s*</script>";
+                string pattern = $@"<script\b[^>]*src\s*=\s*[""'](?:\./|/)?{Regex.Escape(sibling.Title)}(?:[?#][^""']*)?[""'][^>]*>\s*</script>";
                 if (Regex.IsMatch(html, pattern, RegexOptions.IgnoreCase))
                 {
                     html = Regex.Replace(
                         html,
                         pattern,
-                        _ => $"<script>/* Live Tab: {sibling.Title} */\n{sibling.Content}\n</script>",
+                        m =>
+                        {
+                            bool isModule = Regex.IsMatch(m.Value, @"\btype\s*=\s*[""']module[""']", RegexOptions.IgnoreCase);
+                            string openTag = isModule ? "<script type=\"module\">" : "<script>";
+                            return $"{openTag}/* Live Companion: {sibling.Title} */\n{sibling.Content}\n</script>";
+                        },
                         RegexOptions.IgnoreCase);
                 }
             }
@@ -1406,10 +2083,9 @@ public class MainViewModel : ViewModelBase
         {
             extraHeadInjection += "\n  <base href=\"https://mink.assets/\" />";
         }
-        if (isDarkMode)
-        {
-            extraHeadInjection += "\n  <style id=\"__mink_dark_canvas\">:where(:root){color-scheme:dark;background-color:#1e1e1e;color:#e2e8f0;}</style>";
-        }
+        extraHeadInjection += isDarkMode
+            ? "\n  <style id=\"__mink_canvas_scheme\">:where(:root){color-scheme:dark;background-color:#1e1e1e;color:#e2e8f0;}</style>"
+            : "\n  <style id=\"__mink_canvas_scheme\">:where(:root){color-scheme:light;background-color:#ffffff;color:#000000;}</style>";
 
         if (!string.IsNullOrEmpty(extraHeadInjection))
         {
@@ -1504,7 +2180,143 @@ public class MainViewModel : ViewModelBase
 
         _settings = updated;
         await Task.Run(() => _settingsService.Save(_settings));
+
+        OnPropertyChanged(nameof(AgentPipelineMode));
+        OnPropertyChanged(nameof(AgentPipelineModeLabel));
+        OnPropertyChanged(nameof(AgentPipelineModeTooltip));
+        OnPropertyChanged(nameof(AgentPipelineModePillBg));
+        NotifyThermalIndicatorProperties();
         await PushEditorSettingsAsync();
+    }
+
+    private void CycleAgentPipelineMode()
+    {
+        string next = (_settings.AgentPipelineMode ?? "auto").ToLowerInvariant() switch
+        {
+            "auto" => "team",
+            "team" => "single",
+            _ => "auto"
+        };
+        _settings.AgentPipelineMode = next;
+        OnPropertyChanged(nameof(AgentPipelineMode));
+        OnPropertyChanged(nameof(AgentPipelineModeLabel));
+        OnPropertyChanged(nameof(AgentPipelineModeTooltip));
+        OnPropertyChanged(nameof(AgentPipelineModePillBg));
+        _ = Task.Run(() => _settingsService.Save(_settings));
+    }
+
+    private void ToggleTeamPauseBetweenTurns()
+    {
+        var gate = _activeTeamGate;
+        if (gate == null) return;
+
+        if (gate.IsPauseQueued)
+        {
+            gate.ResumeTurns();
+            IsTeamPauseQueued = false;
+        }
+        else
+        {
+            gate.RequestPauseBetweenTurns();
+            IsTeamPauseQueued = true;
+            if (_activeStreamingTurn != null && string.IsNullOrEmpty(_activeStreamingTurn.InterTurnBanner))
+            {
+                _activeStreamingTurn.InterTurnBanner = "⏸ Pause queued — will pause right after the active team turn finishes.";
+            }
+        }
+    }
+
+    public void InjectNoteIntoActiveTeamRun()
+    {
+        var gate = _activeTeamGate;
+        string note = ChatInput.Trim();
+        if (gate == null || string.IsNullOrEmpty(note)) return;
+
+        ChatInput = "";
+        gate.InjectUserNote(note);
+
+        if (_activeStreamingTurn != null)
+        {
+            _activeStreamingTurn.TeamSteps.Add(new TeamPipelineStep
+            {
+                Title = "💬 User Injected Note for Orchestrator",
+                Detail = note,
+                State = TeamStepState.Completed
+            });
+            ScrollChatToBottom?.Invoke();
+        }
+    }
+
+    private void StartSettingsHotReloadWatcher()
+    {
+        try
+        {
+            string settingsPath = _settingsService.SettingsFilePath;
+            string? dir = Path.GetDirectoryName(settingsPath);
+            string fileName = Path.GetFileName(settingsPath);
+            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(fileName)) return;
+
+            Directory.CreateDirectory(dir);
+            _settingsWatcher = new FileSystemWatcher(dir, fileName)
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
+                EnableRaisingEvents = true
+            };
+
+            void OnExternalChange(object? s, FileSystemEventArgs e)
+            {
+                if ((DateTimeOffset.UtcNow - _settingsService.LastLocalSaveUtc).TotalMilliseconds < 850)
+                {
+                    return;
+                }
+
+                _settingsReloadDebounceCts?.Cancel();
+                var cts = new CancellationTokenSource();
+                _settingsReloadDebounceCts = cts;
+
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Task.Delay(250, cts.Token).ConfigureAwait(false);
+                        if (cts.Token.IsCancellationRequested) return;
+                        if ((DateTimeOffset.UtcNow - _settingsService.LastLocalSaveUtc).TotalMilliseconds < 850) return;
+
+                        var reloaded = _settingsService.Load();
+                        await Dispatcher.UIThread.InvokeAsync(async () =>
+                        {
+                            _settings = reloaded;
+                            OnPropertyChanged(nameof(Settings));
+                            OnPropertyChanged(nameof(OllamaHeaderSummary));
+                            OnPropertyChanged(nameof(OllamaEndpointShort));
+                            OnPropertyChanged(nameof(OllamaStatusBarText));
+                            OnPropertyChanged(nameof(AgentPipelineMode));
+                            OnPropertyChanged(nameof(AgentPipelineModeLabel));
+                            OnPropertyChanged(nameof(AgentPipelineModeTooltip));
+                            OnPropertyChanged(nameof(AgentPipelineModePillBg));
+                            OnPropertyChanged(nameof(HasRecentFiles));
+                            NotifyThermalIndicatorProperties();
+                            await PushEditorSettingsAsync();
+                            await CheckOllamaStatusAsync();
+                        });
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                    catch
+                    {
+                    }
+                });
+            }
+
+            _settingsWatcher.Changed += OnExternalChange;
+            _settingsWatcher.Created += OnExternalChange;
+            _settingsWatcher.Renamed += (s, e) => OnExternalChange(s, e);
+        }
+        catch
+        {
+            // Ignore watcher errors on restricted filesystems
+        }
     }
 
     public async Task RunStartupUpdateCheckIfDueAsync()
@@ -1612,6 +2424,11 @@ public class MainViewModel : ViewModelBase
         ScrollChatToBottom?.Invoke();
 
         IsGenerating = true;
+        _activeStreamingTurn = turn;
+        var teamGate = new TeamPipelineControlGate();
+        _activeTeamGate = teamGate;
+        IsTeamPauseQueued = false;
+
         var cts = new CancellationTokenSource();
         _generationCts = cts;
         var ct = cts.Token;
@@ -1620,6 +2437,8 @@ public class MainViewModel : ViewModelBase
         string modelName = _settings.Ollama.ModelName;
         double temperature = _settings.Ollama.Temperature;
         int contextWindow = _settings.Ollama.ContextWindow;
+        string keepAlive = _settings.Ollama.KeepAlive;
+        AppSettings settingsSnapshot = _settings.Clone();
         string turnId = turn.Id;
 
         // Offload 100% of HTTP streaming, JSON line parsing, regex patching, and DiffPlex diffing
@@ -1627,6 +2446,105 @@ public class MainViewModel : ViewModelBase
         AgentTurnBackgroundResult bgResult = await Task.Run(async () =>
         {
             string snapshotBefore = DiffAndPatchService.NormalizeLineEndings(rawBefore);
+
+            // Check whether Scoped Team Pipeline should engage for this file & model
+            if (applyEdits && targetTabId != null)
+            {
+                var modelProfile = await _ollamaClient.GetModelProfileAsync(baseUrl, modelName, ct).ConfigureAwait(false);
+                var structureMap = _structureService.Analyze(snapshotBefore, targetLanguage, targetTabTitle);
+
+                if (ScopedTeamAgentService.ShouldEngageTeamPipeline(
+                    settingsSnapshot.AgentPipelineMode,
+                    applyEdits,
+                    modelProfile,
+                    structureMap))
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        turn.IsTeamPipeline = true;
+                        IsTeamRunActive = true;
+                    });
+
+                    var uiBridge = new TurnScopedTeamUiBridge(this, turn);
+                    try
+                    {
+                        var teamResult = await _scopedTeamService.RunPipelineAsync(
+                            settingsSnapshot,
+                            modelProfile,
+                            targetTabTitle,
+                            targetLanguage,
+                            structureMap,
+                            promptText,
+                            teamGate,
+                            uiBridge,
+                            ct).ConfigureAwait(false);
+
+                        if (teamResult.HasCodeEdits && teamResult.ProposedFullContent != snapshotBefore)
+                        {
+                            var teamHunks = _diffService.ComputeHunks(turnId, snapshotBefore, teamResult.ProposedFullContent);
+                            if (teamHunks.Count > 0)
+                            {
+                                string editorJson = JsonSerializer.Serialize(new
+                                {
+                                    type = "applyAgentTurn",
+                                    tabId = targetTabId,
+                                    turnId = turnId,
+                                    snapshotBefore = snapshotBefore,
+                                    newContent = teamResult.ProposedFullContent,
+                                    hunks = teamHunks
+                                });
+
+                                return new AgentTurnBackgroundResult(
+                                    ReachedServer: teamResult.ReachedServer,
+                                    Canceled: false,
+                                    ErrorMessage: null,
+                                    FinalDisplayMessage: teamResult.FinalSummaryMessage,
+                                    HasCodeEdits: true,
+                                    ProposedContent: teamResult.ProposedFullContent,
+                                    Hunks: teamHunks,
+                                    PreSerializedEditorPayload: editorJson);
+                            }
+                        }
+
+                        return new AgentTurnBackgroundResult(
+                            ReachedServer: teamResult.ReachedServer,
+                            Canceled: false,
+                            ErrorMessage: null,
+                            FinalDisplayMessage: teamResult.FinalSummaryMessage,
+                            HasCodeEdits: false,
+                            ProposedContent: snapshotBefore,
+                            Hunks: new List<DiffHunk>(),
+                            PreSerializedEditorPayload: null);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        uiBridge.SetInterTurnGateStatus("", false, false);
+                        return new AgentTurnBackgroundResult(
+                            ReachedServer: true,
+                            Canceled: true,
+                            ErrorMessage: null,
+                            FinalDisplayMessage: "[Scoped Team Pipeline stopped]",
+                            HasCodeEdits: false,
+                            ProposedContent: snapshotBefore,
+                            Hunks: new List<DiffHunk>(),
+                            PreSerializedEditorPayload: null);
+                    }
+                    catch (Exception ex)
+                    {
+                        uiBridge.SetInterTurnGateStatus("", false, false);
+                        return new AgentTurnBackgroundResult(
+                            ReachedServer: false,
+                            Canceled: false,
+                            ErrorMessage: $"Connection error reaching {baseUrl} ({modelName}):\n{ex.Message}",
+                            FinalDisplayMessage: "",
+                            HasCodeEdits: false,
+                            ProposedContent: snapshotBefore,
+                            Hunks: new List<DiffHunk>(),
+                            PreSerializedEditorPayload: null);
+                    }
+                }
+            }
+
             string systemInstruction = BuildSystemPrompt(targetTabTitle, targetLanguage, applyEdits);
             string fullPrompt = BuildContextualUserPrompt(targetTabTitle, targetLanguage, snapshotBefore, promptText, targetTab != null);
 
@@ -1658,6 +2576,7 @@ public class MainViewModel : ViewModelBase
             }
 
             // Heartbeat timer while Ollama evaluates the prompt or loads model weights into VRAM
+            int waitingForAgentOnline = 0;
             using var heartbeatCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var elapsedSw = Stopwatch.StartNew();
             var heartbeatTask = Task.Run(async () =>
@@ -1668,8 +2587,15 @@ public class MainViewModel : ViewModelBase
                     while (await timer.WaitForNextTickAsync(heartbeatCts.Token).ConfigureAwait(false))
                     {
                         if (Volatile.Read(ref receivedFirstToken) != 0) break;
-                        int secs = Math.Max(1, (int)elapsedSw.Elapsed.TotalSeconds);
-                        PostCoalescedStatus($"Thinking... ({secs}s)");
+                        if (Volatile.Read(ref waitingForAgentOnline) != 0)
+                        {
+                            PostCoalescedStatus(ModelWarmupCoordinator.WaitingForAgentMessage);
+                        }
+                        else
+                        {
+                            int secs = Math.Max(1, (int)elapsedSw.Elapsed.TotalSeconds);
+                            PostCoalescedStatus($"Thinking... ({secs}s)");
+                        }
                     }
                 }
                 catch (OperationCanceledException)
@@ -1691,7 +2617,14 @@ public class MainViewModel : ViewModelBase
                     systemInstruction,
                     temperature,
                     contextWindow,
-                    ct).ConfigureAwait(false))
+                    jsonFormat: false,
+                    keepAlive: keepAlive,
+                    ct: ct,
+                    onWaitingForAgent: status =>
+                    {
+                        Volatile.Write(ref waitingForAgentOnline, 1);
+                        PostCoalescedStatus(status);
+                    }).ConfigureAwait(false))
                 {
                     if (Interlocked.Exchange(ref receivedFirstToken, 1) == 0)
                     {
@@ -1847,7 +2780,14 @@ public class MainViewModel : ViewModelBase
 
         // Fast, non-blocking final state commit on UI thread
         turn.SnapshotBefore = DiffAndPatchService.NormalizeLineEndings(rawBefore);
+        turn.InterTurnBanner = "";
+        turn.IsPausedBetweenTurns = false;
+        turn.IsThermalCooling = false;
         turn.IsStreaming = false;
+        IsTeamRunActive = false;
+        IsTeamPauseQueued = false;
+        _activeTeamGate = null;
+        _activeStreamingTurn = null;
         IsGenerating = false;
         cts.Dispose();
         if (_generationCts == cts) _generationCts = null;
@@ -2063,6 +3003,86 @@ User Request:
         if (turn != null && turn.CanRestoreTurn)
         {
             RestoreTurn(turn);
+        }
+    }
+
+    private sealed class TurnScopedTeamUiBridge : IScopedTeamUiCallbacks
+    {
+        private readonly MainViewModel _vm;
+        private readonly ChatTurn _turn;
+
+        public TurnScopedTeamUiBridge(MainViewModel vm, ChatTurn turn)
+        {
+            _vm = vm;
+            _turn = turn;
+        }
+
+        public void SetPipelineHeader(string header)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                _turn.TeamPipelineHeader = header;
+                _vm.ScrollChatToBottom?.Invoke();
+            });
+        }
+
+        public string AddStep(string title, string detail, TeamStepState initialState = TeamStepState.Pending)
+        {
+            var step = new TeamPipelineStep
+            {
+                Title = title,
+                Detail = detail,
+                State = initialState
+            };
+
+            Dispatcher.UIThread.Post(() =>
+            {
+                _turn.TeamSteps.Add(step);
+                _vm.ScrollChatToBottom?.Invoke();
+            });
+            return step.Id;
+        }
+
+        public void UpdateStep(string stepId, TeamStepState state, string? detail = null, string? newTitle = null)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                var found = _turn.TeamSteps.FirstOrDefault(s => s.Id == stepId);
+                if (found != null)
+                {
+                    found.State = state;
+                    if (detail != null) found.Detail = detail;
+                    if (!string.IsNullOrWhiteSpace(newTitle)) found.Title = newTitle;
+                    _vm.ScrollChatToBottom?.Invoke();
+                }
+            });
+        }
+
+        public void SetAssistantProgress(string statusText, bool markServerOnline = true)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (markServerOnline && !_vm.IsOllamaOnline)
+                {
+                    _vm.IsOllamaOnline = true;
+                }
+                if (_turn.IsStreaming)
+                {
+                    _turn.AssistantMessage = statusText;
+                    _vm.ScrollChatToBottom?.Invoke();
+                }
+            });
+        }
+
+        public void SetInterTurnGateStatus(string bannerText, bool isPaused, bool isThermalCooling)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                _turn.InterTurnBanner = bannerText;
+                _turn.IsPausedBetweenTurns = isPaused;
+                _turn.IsThermalCooling = isThermalCooling;
+                _vm.ScrollChatToBottom?.Invoke();
+            });
         }
     }
 }

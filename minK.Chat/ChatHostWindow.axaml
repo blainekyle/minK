@@ -1,0 +1,56 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:mink.Chat"
+        x:Class="mink.Chat.ChatHostWindow"
+        x:Name="ChatRootWin"
+        Title="minK Chat — Local Coder Assistant"
+        Icon="/Assets/mink-chat.ico"
+        Width="1120"
+        Height="780"
+        MinWidth="740"
+        MinHeight="500"
+        WindowStartupLocation="CenterScreen"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="PreferSystemChrome"
+        ExtendClientAreaTitleBarHeightHint="36"
+        Background="#1E1E1E"
+        Foreground="#CCCCCC">
+
+    <Grid Margin="{Binding #ChatRootWin.OffScreenMargin}" RowDefinitions="36,*">
+        <!-- Unified Custom Title Bar -->
+        <Grid Grid.Row="0">
+            <Border Background="#2D2D30" BorderBrush="#1E1E1E" BorderThickness="0,0,0,1" IsHitTestVisible="False" />
+
+            <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,0,142,0">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center" IsHitTestVisible="False">
+                    <Image Source="/Assets/mink-chat-glyph.png"
+                           Height="19"
+                           Stretch="Uniform"
+                           RenderOptions.BitmapInterpolationMode="HighQuality"
+                           VerticalAlignment="Center" />
+                    <TextBlock Text="minK Chat"
+                               FontSize="13.5"
+                               FontWeight="Bold"
+                               Foreground="#F0F4F8"
+                               VerticalAlignment="Center" />
+                    <TextBlock Text="•  100% Local &amp; Air-Gapped"
+                               FontSize="11.5"
+                               Foreground="#7A8699"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+
+                <TextBlock x:Name="TitleStatusLabel"
+                           Grid.Column="1"
+                           Text=""
+                           FontSize="11.5"
+                           Foreground="#9D9D9D"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center"
+                           IsHitTestVisible="False" />
+            </Grid>
+        </Grid>
+
+        <!-- Embedded WebView2 Local Chat Workspace -->
+        <local:ChatWebViewHost x:Name="ChatSurface" Grid.Row="1" />
+    </Grid>
+</Window>

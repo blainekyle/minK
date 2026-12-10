@@ -13,6 +13,7 @@ namespace mink.Views
     {
         private readonly AppSettings _current;
         private readonly UpdateService _updateService;
+        private readonly ThermalMonitorService _thermalProbe = new();
         private readonly bool _hasUnsavedTabs;
         private readonly Action? _onInstallerLaunchedShutdown;
         private DateTimeOffset? _manualCheckRecordedUtc;
@@ -34,6 +35,7 @@ namespace mink.Views
             _updateService = updateService ?? new UpdateService();
             _hasUnsavedTabs = hasUnsavedTabs;
             _onInstallerLaunchedShutdown = onInstallerLaunchedShutdown;
+            Closed += (_, _) => _thermalProbe.Dispose();
 
             FontSizeBox.Text = current.FontSize.ToString(CultureInfo.InvariantCulture);
             TabSizeCombo.SelectedIndex = current.TabSize == 4 ? 1 : 0;
@@ -44,6 +46,20 @@ namespace mink.Views
             DefaultPreviewModeCombo.SelectedIndex = current.DefaultLivePreview ? 0 : 1;
             ShowPreviewStartupCheck.IsChecked = current.ShowPreviewOnStartup;
             ShowAgentStartupCheck.IsChecked = current.ShowAgentOnStartup;
+
+            PipelineModeCombo.SelectedIndex = (current.AgentPipelineMode ?? "auto").ToLowerInvariant() switch
+            {
+                "team" => 1,
+                "single" => 2,
+                _ => 0
+            };
+            ThermalGuardCheck.IsChecked = current.ThermalGuardEnabled;
+            ThermalPauseBox.Text = current.ThermalPauseCelsius.ToString(CultureInfo.InvariantCulture);
+            ThermalResumeBox.Text = current.ThermalResumeCelsius.ToString(CultureInfo.InvariantCulture);
+            TurnCooldownBox.Text = current.InterTurnCooldownSeconds.ToString(CultureInfo.InvariantCulture);
+            BatteryBreatherCheck.IsChecked = current.PauseBetweenTurnsOnBattery;
+
+            RefreshThermalProbeDisplay();
 
             InstalledVersionText.Text = $"Installed: minK v{UpdateService.CurrentVersion}";
             CheckOnLaunchBox.IsChecked = current.CheckForUpdatesOnLaunch;
@@ -57,6 +73,20 @@ namespace mink.Views
             SyncPeriodicControlsState();
 
             ConfirmClearChatCheck.IsChecked = current.ConfirmClearChat;
+        }
+
+        private void OnProbeSensorsClick(object? sender, RoutedEventArgs e)
+        {
+            RefreshThermalProbeDisplay();
+        }
+
+        private void RefreshThermalProbeDisplay()
+        {
+            var snap = _thermalProbe.ReadCurrentSnapshot();
+            ThermalSensorStatusText.Text = $"Detected: {snap.FormatSummary()}";
+            ThermalSensorStatusText.Foreground = snap.HasTemperatureSensor
+                ? SolidColorBrush.Parse("#3FB950")
+                : SolidColorBrush.Parse("#9A9A9A");
         }
 
         private void OnPeriodicModeChanged(object? sender, RoutedEventArgs e)
@@ -151,6 +181,31 @@ namespace mink.Views
             int tabSize = TabSizeCombo.SelectedIndex == 1 ? 4 : 2;
             bool defaultLive = DefaultPreviewModeCombo.SelectedIndex != 1;
 
+            string pipelineMode = PipelineModeCombo.SelectedIndex switch
+            {
+                1 => "team",
+                2 => "single",
+                _ => "auto"
+            };
+
+            if (!int.TryParse(ThermalPauseBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int pauseC))
+            {
+                pauseC = 83;
+            }
+            pauseC = Math.Clamp(pauseC, 55, 105);
+
+            if (!int.TryParse(ThermalResumeBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int resumeC))
+            {
+                resumeC = 72;
+            }
+            resumeC = Math.Clamp(resumeC, 40, pauseC - 3);
+
+            if (!int.TryParse(TurnCooldownBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int breatherSec))
+            {
+                breatherSec = 0;
+            }
+            breatherSec = Math.Clamp(breatherSec, 0, 30);
+
             bool checkOnLaunch = CheckOnLaunchBox.IsChecked ?? false;
             bool periodicEnabled = PeriodicUpdateCheckBox.IsChecked ?? false;
             int intervalDays = PeriodicIntervalCombo.SelectedIndex switch
@@ -169,6 +224,14 @@ namespace mink.Views
             updated.DefaultLivePreview = defaultLive;
             updated.ShowPreviewOnStartup = ShowPreviewStartupCheck.IsChecked ?? true;
             updated.ShowAgentOnStartup = ShowAgentStartupCheck.IsChecked ?? true;
+
+            updated.AgentPipelineMode = pipelineMode;
+            updated.ThermalGuardEnabled = ThermalGuardCheck.IsChecked ?? false;
+            updated.ThermalPauseCelsius = pauseC;
+            updated.ThermalResumeCelsius = resumeC;
+            updated.InterTurnCooldownSeconds = breatherSec;
+            updated.PauseBetweenTurnsOnBattery = BatteryBreatherCheck.IsChecked ?? true;
+
             updated.ConfirmClearChat = ConfirmClearChatCheck.IsChecked ?? true;
 
             updated.CheckForUpdatesOnLaunch = checkOnLaunch;
@@ -189,12 +252,10 @@ namespace mink.Views
             }
             else if (!_current.PeriodicUpdateCheckEnabled)
             {
-                // Newly enabled Periodic Update Check without a manual check right now -> due on next launch
                 updated.NextScheduledUpdateCheckUtc = null;
             }
             else if (updated.LastUpdateCheckUtc.HasValue && _current.PeriodicUpdateIntervalDays != intervalDays)
             {
-                // Interval changed (e.g. 120 -> 30 days) -> recompute timer from last completed check
                 updated.NextScheduledUpdateCheckUtc = updated.LastUpdateCheckUtc.Value.AddDays(intervalDays);
             }
 

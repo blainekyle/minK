@@ -3,8 +3,8 @@
         x:Class="mink.Views.PreferencesWindow"
         Title="minK Preferences"
         Icon="/Assets/mink.ico"
-        Width="520"
-        Height="640"
+        Width="545"
+        Height="710"
         CanResize="False"
         WindowStartupLocation="CenterOwner"
         Background="#1E1E1E"
@@ -23,7 +23,7 @@
                            FontSize="17"
                            FontWeight="Bold"
                            Foreground="#F0F4F8" />
-                <TextBlock Text="General editor, preview, workspace, and update settings."
+                <TextBlock Text="Editor, preview, scoped team agent, thermal guard, and update settings."
                            FontSize="12"
                            Foreground="#8A8A8A" />
             </StackPanel>
@@ -101,6 +101,75 @@
                     </StackPanel>
                 </Border>
 
+                <!-- Scoped Team Agent & Thermal Guard Section -->
+                <Border Background="#252526" BorderBrush="#3C3C3C" BorderThickness="1" CornerRadius="5" Padding="14">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Grid.Column="0"
+                                       Text="SCOPED TEAM PIPELINE &amp; THERMAL GUARD"
+                                       FontSize="11"
+                                       FontWeight="Bold"
+                                       Foreground="#569CD6"
+                                       VerticalAlignment="Center" />
+                            <Button x:Name="ProbeSensorsBtn"
+                                    Grid.Column="1"
+                                    Classes="toolbar-btn"
+                                    Content="↻ Probe Sensors"
+                                    Padding="8,3"
+                                    FontSize="11"
+                                    Background="#2D2D30"
+                                    Click="OnProbeSensorsClick" />
+                        </Grid>
+
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="Agent Execution Mode" FontSize="12" Foreground="#CCCCCC" />
+                            <ComboBox x:Name="PipelineModeCombo" HorizontalAlignment="Stretch">
+                                <ComboBoxItem Content="Auto Scope (Recommended — Team mode for &lt;7B models or large files)" />
+                                <ComboBoxItem Content="Scoped Team Always (Procedural census + sequential chunk workers)" />
+                                <ComboBoxItem Content="Single Pass Always (Send entire document in one prompt)" />
+                            </ComboBox>
+                        </StackPanel>
+
+                        <TextBlock x:Name="ThermalSensorStatusText"
+                                   Text="Sensor Status: Probing..."
+                                   FontSize="11.5"
+                                   Foreground="#9CDCFE"
+                                   TextWrapping="Wrap" />
+
+                        <CheckBox x:Name="ThermalGuardCheck"
+                                  Content="Pause between Team Agent turns when temperature exceeds threshold (MSI Afterburner / HWiNFO / NVML)"
+                                  FontSize="12" />
+
+                        <Grid ColumnDefinitions="*,10,*,10,*">
+                            <StackPanel Grid.Column="0" Spacing="4">
+                                <TextBlock Text="Pause Above (°C)" FontSize="11.5" Foreground="#CCCCCC" />
+                                <TextBox x:Name="ThermalPauseBox"
+                                         Background="#1E1E1E"
+                                         BorderBrush="#3C3C3C"
+                                         FontSize="12.5" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Spacing="4">
+                                <TextBlock Text="Cool Down To (°C)" FontSize="11.5" Foreground="#CCCCCC" />
+                                <TextBox x:Name="ThermalResumeBox"
+                                         Background="#1E1E1E"
+                                         BorderBrush="#3C3C3C"
+                                         FontSize="12.5" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="4" Spacing="4">
+                                <TextBlock Text="Turn Breather (sec)" FontSize="11.5" Foreground="#CCCCCC" />
+                                <TextBox x:Name="TurnCooldownBox"
+                                         Background="#1E1E1E"
+                                         BorderBrush="#3C3C3C"
+                                         FontSize="12.5" />
+                            </StackPanel>
+                        </Grid>
+
+                        <CheckBox x:Name="BatteryBreatherCheck"
+                                  Content="Add automatic 2s breather between worker turns when running on laptop battery"
+                                  FontSize="12" />
+                    </StackPanel>
+                </Border>
+
                 <!-- Updates Section -->
                 <Border Background="#252526" BorderBrush="#3C3C3C" BorderThickness="1" CornerRadius="5" Padding="14">
                     <StackPanel Spacing="9">
@@ -111,7 +180,7 @@
                                            FontWeight="Bold"
                                            Foreground="#569CD6" />
                                 <TextBlock x:Name="InstalledVersionText"
-                                           Text="Installed: minK v1.1.1"
+                                           Text="Installed: minK v1.2.0"
                                            FontSize="12"
                                            Foreground="#CCCCCC" />
                             </StackPanel>

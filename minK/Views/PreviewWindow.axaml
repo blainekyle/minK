@@ -83,10 +83,11 @@
         </Border>
 
         <!-- Embedded Chromium Engine -->
-        <controls:PlatformWebView x:Name="DetachedPreviewSurface"
-                                  Grid.Row="1"
-                                  AllowDefaultContextMenu="True"
-                                  AllowBrowserZoom="True"
-                                  EnableInspectInCodeMenu="True" />
+        <Border Grid.Row="1" Background="{Binding PreviewCanvasBackground}">
+            <controls:PlatformWebView x:Name="DetachedPreviewSurface"
+                                      AllowDefaultContextMenu="True"
+                                      AllowBrowserZoom="True"
+                                      EnableInspectInCodeMenu="True" />
+        </Border>
     </Grid>
 </Window>

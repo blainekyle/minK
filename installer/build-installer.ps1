@@ -1,18 +1,25 @@
 param(
-    [string]$Version = "1.1.1",
-    [switch]$SkipTests
+    [string]$Version = "1.2.0",
+    [switch]$SkipTests,
+    [switch]$SkipCoat
 )
 
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$ProjectFile = Join-Path $RepoRoot "minK\minK.csproj"
+$MainProjectFile = Join-Path $RepoRoot "minK\minK.csproj"
+$CoatProjectFile = Join-Path $RepoRoot "minK.Coat\minK.Coat.csproj"
+$ChatProjectFile = Join-Path $RepoRoot "minK.Chat\minK.Chat.csproj"
 $SolutionFile = Join-Path $RepoRoot "minK.sln"
-$StagingDir = Join-Path $PSScriptRoot "staging\win-x64"
-$DistDir = Join-Path $RepoRoot "dist"
-$IssFile = Join-Path $PSScriptRoot "minK.iss"
 
-Write-Host "==> [1/4] Locating Inno Setup 6 compiler (ISCC.exe)..." -ForegroundColor Cyan
+$MainStagingDir = Join-Path $PSScriptRoot "staging\win-x64"
+$CoatStagingDir = Join-Path $PSScriptRoot "staging\coat-win-x64"
+$DistDir = Join-Path $RepoRoot "dist"
+
+$MainIssFile = Join-Path $PSScriptRoot "minK.iss"
+$CoatIssFile = Join-Path $PSScriptRoot "minK-COAT.iss"
+
+Write-Host "==> [1/5] Locating Inno Setup 6 compiler (ISCC.exe)..." -ForegroundColor Cyan
 $IsccCandidates = @(
     @(
         (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
@@ -29,41 +36,88 @@ $IsccExe = $IsccCandidates[0]
 Write-Host "    Found ISCC: $IsccExe" -ForegroundColor Gray
 
 if (-not $SkipTests) {
-    Write-Host "==> [2/4] Running unit test suite..." -ForegroundColor Cyan
-    dotnet test $SolutionFile -c Release --nologo
+    Write-Host "==> [2/5] Running unit test suite..." -ForegroundColor Cyan
+    dotnet test $SolutionFile -c Release --nologo -p:NuGetAudit=false
     if ($LASTEXITCODE -ne 0) { throw "Unit tests failed." }
 } else {
-    Write-Host "==> [2/4] Skipping unit tests (-SkipTests)." -ForegroundColor Yellow
+    Write-Host "==> [2/5] Skipping unit tests (-SkipTests)." -ForegroundColor Yellow
 }
 
-Write-Host "==> [3/4] Publishing self-contained win-x64 payload..." -ForegroundColor Cyan
-if (Test-Path $StagingDir) {
-    Remove-Item $StagingDir -Recurse -Force
-}
-New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
 New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
 
-dotnet publish $ProjectFile `
+Write-Host "==> [3/5] Publishing self-contained minK win-x64 payload..." -ForegroundColor Cyan
+if (Test-Path $MainStagingDir) {
+    Remove-Item $MainStagingDir -Recurse -Force
+}
+New-Item -ItemType Directory -Path $MainStagingDir -Force | Out-Null
+
+dotnet publish $MainProjectFile `
     -c Release `
     -r win-x64 `
     --self-contained true `
     -p:Version=$Version `
     -p:DebugType=None `
     -p:DebugSymbols=false `
-    -o $StagingDir
+    -p:NuGetAudit=false `
+    -o $MainStagingDir
 
-if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed." }
+if ($LASTEXITCODE -ne 0) { throw "dotnet publish (minK) failed." }
 
 # Ensure POSIX LF line endings on Git Bash CLI shim
 $ShShim = Join-Path $PSScriptRoot "bin\mink"
 $ShContent = [System.IO.File]::ReadAllText($ShShim).Replace("`r`n", "`n")
 [System.IO.File]::WriteAllText($ShShim, $ShContent, (New-Object System.Text.UTF8Encoding($false)))
 
-Write-Host "==> [4/4] Compiling Windows installer package..." -ForegroundColor Cyan
-& $IsccExe "/DMyAppVersion=$Version" "/DPublishDir=$StagingDir" "/DOutputDirectory=$DistDir" $IssFile
-if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed." }
+Write-Host "==> [4/5] Compiling minK Windows installer package..." -ForegroundColor Cyan
+& $IsccExe "/DMyAppVersion=$Version" "/DPublishDir=$MainStagingDir" "/DOutputDirectory=$DistDir" $MainIssFile
+if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation (minK) failed." }
 
-$InstallerPath = Join-Path $DistDir "minK-Setup-$Version-win-x64.exe"
-$SizeMb = [Math]::Round((Get-Item $InstallerPath).Length / 1MB, 2)
-Write-Host ""
-Write-Host "SUCCESS: Built installer -> $InstallerPath ($SizeMb MB)" -ForegroundColor Green
+$BuiltFiles = @("minK-Setup-$Version-win-x64.exe")
+
+if (-not $SkipCoat) {
+    Write-Host "==> [5/5] Publishing & compiling minK COAT + minK Chat companion installer..." -ForegroundColor Cyan
+    if (Test-Path $CoatStagingDir) {
+        Remove-Item $CoatStagingDir -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $CoatStagingDir -Force | Out-Null
+
+    dotnet publish $ChatProjectFile `
+        -c Release `
+        -r win-x64 `
+        --self-contained true `
+        -p:Version=$Version `
+        -p:DebugType=None `
+        -p:DebugSymbols=false `
+        -p:NuGetAudit=false `
+        -o $CoatStagingDir
+    if ($LASTEXITCODE -ne 0) { throw "dotnet publish (minK.Chat) failed." }
+
+    dotnet publish $CoatProjectFile `
+        -c Release `
+        -r win-x64 `
+        --self-contained true `
+        -p:Version=$Version `
+        -p:DebugType=None `
+        -p:DebugSymbols=false `
+        -p:NuGetAudit=false `
+        -o $CoatStagingDir
+    if ($LASTEXITCODE -ne 0) { throw "dotnet publish (minK.Coat) failed." }
+
+    & $IsccExe "/DMyAppVersion=$Version" "/DPublishDir=$CoatStagingDir" "/DOutputDirectory=$DistDir" $CoatIssFile
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation (minK COAT) failed." }
+
+    $BuiltFiles += "minK-COAT-Setup-$Version-win-x64.exe"
+}
+
+$SumsLines = @()
+foreach ($FileName in $BuiltFiles) {
+    $FullFile = Join-Path $DistDir $FileName
+    $Hash = (Get-FileHash -Path $FullFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    $SizeMb = [Math]::Round((Get-Item $FullFile).Length / 1MB, 2)
+    $SumsLines += "$Hash  $FileName"
+    Write-Host "SUCCESS: Built -> $FullFile ($SizeMb MB)" -ForegroundColor Green
+}
+
+$SumsPath = Join-Path $DistDir "SHA256SUMS.txt"
+[System.IO.File]::WriteAllText($SumsPath, (($SumsLines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+Write-Host "Updated checksums -> $SumsPath" -ForegroundColor Cyan

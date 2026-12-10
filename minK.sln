@@ -7,6 +7,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "minK", "minK\minK.csproj", 
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "minK.Tests", "minK.Tests\minK.Tests.csproj", "{66C9C40D-EC62-4298-AD7A-6413481C7DC2}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "minK.Chat", "minK.Chat\minK.Chat.csproj", "{A3D418B9-52F1-4D83-9A44-1F82C09E5B11}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "minK.Coat", "minK.Coat\minK.Coat.csproj", "{B7E924C1-68A3-41D9-8C52-4A19F30D7E22}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -24,5 +28,13 @@ Global
 		{66C9C40D-EC62-4298-AD7A-6413481C7DC2}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{66C9C40D-EC62-4298-AD7A-6413481C7DC2}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{66C9C40D-EC62-4298-AD7A-6413481C7DC2}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A3D418B9-52F1-4D83-9A44-1F82C09E5B11}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A3D418B9-52F1-4D83-9A44-1F82C09E5B11}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A3D418B9-52F1-4D83-9A44-1F82C09E5B11}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A3D418B9-52F1-4D83-9A44-1F82C09E5B11}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B7E924C1-68A3-41D9-8C52-4A19F30D7E22}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B7E924C1-68A3-41D9-8C52-4A19F30D7E22}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B7E924C1-68A3-41D9-8C52-4A19F30D7E22}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B7E924C1-68A3-41D9-8C52-4A19F30D7E22}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

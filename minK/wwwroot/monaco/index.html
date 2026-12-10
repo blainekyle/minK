@@ -423,6 +423,7 @@
           fontFamily: "'Cascadia Code', Consolas, 'Courier New', monospace",
           fontLigatures: true,
           wordWrap: 'on',
+          lineDecorationsWidth: 16,
           automaticLayout: true,
           minimap: { enabled: true, maxColumn: 80, renderCharacters: false },
           autoClosingBrackets: 'always',
@@ -462,16 +463,25 @@
 
           if (e.target.type === monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS && e.target.position) {
             const el = e.target.element;
-            if (el && (el.classList.contains('mink-b64-caret-expanded') || el.classList.contains('mink-b64-caret-collapsed'))) {
+            const caretEl = el && el.closest
+              ? el.closest('.mink-b64-caret-expanded, .mink-b64-caret-collapsed')
+              : (el && el.classList && (el.classList.contains('mink-b64-caret-expanded') || el.classList.contains('mink-b64-caret-collapsed')) ? el : null);
+            if (caretEl) {
               if (e.event && e.event.preventDefault) e.event.preventDefault();
               if (e.event && e.event.stopPropagation) e.event.stopPropagation();
+              const fc = editor.getContribution && editor.getContribution('editor.contrib.folding');
+              if (fc) fc.mouseDownInfo = null;
               toggleBase64AtLine(state, activeTabId, e.target.position.lineNumber);
               return;
             }
           }
 
           if (e.target.type === monaco.editor.MouseTargetType.CONTENT_TEXT && e.target.element && e.target.position) {
-            if (e.target.element.classList && e.target.element.classList.contains('mink-b64-ellipsis')) {
+            const el = e.target.element;
+            const ellipsisEl = el.closest
+              ? el.closest('.mink-b64-ellipsis')
+              : (el.classList && el.classList.contains('mink-b64-ellipsis') ? el : null);
+            if (ellipsisEl) {
               if (e.event && e.event.preventDefault) e.event.preventDefault();
               if (e.event && e.event.stopPropagation) e.event.stopPropagation();
               expandFoldedBlobAtPosition(state, activeTabId, e.target.position);
@@ -532,6 +542,12 @@
         editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Comma, () => {
           postToHost({ type: 'shortcut', action: 'openPreferences' });
         });
+        editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyT, () => {
+          postToHost({ type: 'shortcut', action: 'reopenClosedTab' });
+        });
+        editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyA, () => {
+          postToHost({ type: 'shortcut', action: 'searchTabs' });
+        });
 
         postToHost({ type: 'ready' });
       });
@@ -590,18 +606,22 @@
       }
 
       function findExpandedBase64BlobsInText(text) {
-        if (!text || (text.indexOf(';base64,') === -1 && text.toLowerCase().indexOf(';base64,') === -1)) {
+        if (!text || text.toLowerCase().indexOf('base64,') === -1) {
           return [];
         }
 
         const results = [];
-        const headerRx = /data:(?:[a-zA-Z0-9.+\-\/]+(?:;[a-zA-Z0-9\-=+.]+)*)?;base64,/gi;
+        const headerRx = /data:(?:[a-zA-Z0-9.+\-\/]+(?:\s*;\s*[a-zA-Z0-9\-=+.]+)*)?\s*;\s*base64,/gi;
         let m;
 
         while ((m = headerRx.exec(text)) !== null) {
           const declStart = m.index;
           const payloadStart = declStart + m[0].length;
-          const charBefore = declStart > 0 ? text[declStart - 1] : '';
+          let bIdx = declStart - 1;
+          while (bIdx >= 0 && (text.charCodeAt(bIdx) === 32 || text.charCodeAt(bIdx) === 9)) {
+            bIdx--;
+          }
+          const charBefore = bIdx >= 0 ? text[bIdx] : '';
           const allowMultiline = (charBefore === '"' || charBefore === "'" || charBefore === '`' || charBefore === '(');
           const expectedClose = charBefore === '(' ? ')' : charBefore;
 
@@ -620,8 +640,10 @@
               continue;
             }
 
-            // Check wrapped multiline base64 inside quotes/parens
-            if (allowMultiline && (code === 13 || code === 10) && p > payloadStart && text.charCodeAt(p - 1) !== 61) {
+            // Check wrapped multiline base64 inside quotes/parens (including optional newline/indent right after ;base64,)
+            if (allowMultiline &&
+                (code === 13 || code === 10 || (p === payloadStart && (code === 32 || code === 9))) &&
+                (p === payloadStart || text.charCodeAt(p - 1) !== 61)) {
               let look = p;
               while (look < text.length) {
                 const lc = text.charCodeAt(look);
@@ -638,7 +660,7 @@
                   afterChunk++;
                 }
                 const nextChar = afterChunk < text.length ? text[afterChunk] : '';
-                if (nextChar === '\r' || nextChar === '\n' || nextChar === expectedClose) {
+                if (nextChar === '\r' || nextChar === '\n' || nextChar === expectedClose || nextChar === '') {
                   for (let k = look; k < lineEnd; k++) {
                     b64Count++;
                     if (b64Count === 4) {
@@ -679,6 +701,7 @@
           const range = model.getDecorationRange(blob.ellipsisDecId);
           if (!range || range.isEmpty() || model.getValueInRange(range) !== '\u2026') {
             if (blob.ellipsisDecId) staleDecIds.push(blob.ellipsisDecId);
+            if (blob.declDecId) staleDecIds.push(blob.declDecId);
             state.foldedBlobs.delete(id);
           }
         }
@@ -732,9 +755,11 @@
         const lineStatus = new Map();
 
         for (const blob of state.foldedBlobs.values()) {
-          const range = model.getDecorationRange(blob.ellipsisDecId);
-          if (range) {
-            lineStatus.set(range.startLineNumber, 'collapsed');
+          const declRange = blob.declDecId ? model.getDecorationRange(blob.declDecId) : null;
+          const ellipsisRange = model.getDecorationRange(blob.ellipsisDecId);
+          const targetLine = declRange ? declRange.startLineNumber : (ellipsisRange ? ellipsisRange.startLineNumber : -1);
+          if (targetLine > 0) {
+            lineStatus.set(targetLine, 'collapsed');
           }
         }
 
@@ -749,9 +774,13 @@
             range: new monaco.Range(lineNum, 1, lineNum, 1),
             options: {
               isWholeLine: false,
-              linesDecorationsClassName: status === 'collapsed'
+              firstLineDecorationClassName: status === 'collapsed'
                 ? 'mink-b64-caret-collapsed'
                 : 'mink-b64-caret-expanded',
+              linesDecorationsTooltip: status === 'collapsed'
+                ? 'Expand Base64 Embed'
+                : 'Collapse Base64 Embed',
+              zIndex: 30,
               stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
             }
           });
@@ -811,13 +840,15 @@
           const startPos = model.getPositionAt(b.tailStart);
           const endPos = model.getPositionAt(b.tailEnd);
           edits.push({
-            range: monaco.Range.fromPositions(startPos, endPos),
+            range: new monaco.Range(startPos.lineNumber, startPos.column, endPos.lineNumber, endPos.column),
             text: '\u2026',
             forceMoveMarkers: false
           });
 
+          const newDeclOffset = b.declStart + cumulativeDelta;
           const newEllipsisOffset = b.tailStart + cumulativeDelta;
           pendingMeta.push({
+            newDeclOffset: newDeclOffset,
             newEllipsisOffset: newEllipsisOffset,
             hiddenTail: hiddenTail
           });
@@ -833,26 +864,37 @@
             model._commandManager.clear();
           }
 
-          const decSpecs = pendingMeta.map(meta => {
+          const decSpecs = [];
+          for (let i = 0; i < pendingMeta.length; i++) {
+            const meta = pendingMeta[i];
+            const dStart = model.getPositionAt(meta.newDeclOffset);
+            const dEnd = model.getPositionAt(Math.min(model.getValueLength(), meta.newDeclOffset + 5));
             const pStart = model.getPositionAt(meta.newEllipsisOffset);
             const pEnd = model.getPositionAt(meta.newEllipsisOffset + 1);
             const approxSize = formatApproxBase64Size(meta.hiddenTail.length + 4);
-            return {
-              range: monaco.Range.fromPositions(pStart, pEnd),
+            decSpecs.push({
+              range: new monaco.Range(dStart.lineNumber, dStart.column, dEnd.lineNumber, dEnd.column),
+              options: {
+                stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
+              }
+            });
+            decSpecs.push({
+              range: new monaco.Range(pStart.lineNumber, pStart.column, pEnd.lineNumber, pEnd.column),
               options: {
                 inlineClassName: 'mink-b64-ellipsis',
                 hoverMessage: { value: `**Base64 Embed Collapsed** (~${approxSize}) — Click gutter caret or \`…\` to expand` },
                 stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
               }
-            };
-          });
+            });
+          }
 
           const decIds = model.deltaDecorations([], decSpecs);
-          for (let i = 0; i < decIds.length; i++) {
+          for (let i = 0; i < pendingMeta.length; i++) {
             const id = 'b64-' + (nextFoldBlobId++);
             state.foldedBlobs.set(id, {
               id: id,
-              ellipsisDecId: decIds[i],
+              declDecId: decIds[i * 2],
+              ellipsisDecId: decIds[i * 2 + 1],
               hiddenTail: pendingMeta[i].hiddenTail
             });
           }
@@ -873,11 +915,12 @@
           const blob = entriesToExpand[i];
           const range = model.getDecorationRange(blob.ellipsisDecId);
           if (blob.ellipsisDecId) decIdsToRemove.push(blob.ellipsisDecId);
+          if (blob.declDecId) decIdsToRemove.push(blob.declDecId);
           state.foldedBlobs.delete(blob.id);
 
           if (range && !range.isEmpty() && model.getValueInRange(range) === '\u2026') {
             edits.push({
-              range: range,
+              range: new monaco.Range(range.startLineNumber, range.startColumn, range.endLineNumber, range.endColumn),
               text: blob.hiddenTail,
               forceMoveMarkers: false
             });
@@ -909,6 +952,7 @@
         if (state.foldedBlobs) {
           for (const blob of state.foldedBlobs.values()) {
             if (blob.ellipsisDecId) decIds.push(blob.ellipsisDecId);
+            if (blob.declDecId) decIds.push(blob.declDecId);
           }
           state.foldedBlobs.clear();
         }
@@ -940,8 +984,10 @@
 
         const foldedOnLine = [];
         for (const blob of state.foldedBlobs.values()) {
-          const range = model.getDecorationRange(blob.ellipsisDecId);
-          if (range && range.startLineNumber === lineNumber) {
+          const declRange = blob.declDecId ? model.getDecorationRange(blob.declDecId) : null;
+          const ellipsisRange = model.getDecorationRange(blob.ellipsisDecId);
+          if ((declRange && declRange.startLineNumber === lineNumber) ||
+              (ellipsisRange && ellipsisRange.startLineNumber === lineNumber)) {
             foldedOnLine.push(blob);
           }
         }
@@ -1607,11 +1653,13 @@
               }
               break;
 
-            case 'toggleAllBase64':
-              if (msg.tabId) {
-                toggleAllBase64ForTab(msg.tabId, Boolean(msg.collapse));
+            case 'toggleAllBase64': {
+              const targetTabId = msg.tabId || activeTabId;
+              if (targetTabId) {
+                toggleAllBase64ForTab(targetTabId, Boolean(msg.collapse));
               }
               break;
+            }
 
             case 'applyAgentTurn':
               applyAgentTurn(msg.tabId, msg.turnId, msg.snapshotBefore, msg.newContent, msg.hunks);

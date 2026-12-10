@@ -8,77 +8,329 @@
         Icon="/Assets/mink.ico"
         Width="1440"
         Height="860"
-        MinWidth="880"
+        MinWidth="980"
         MinHeight="540"
         WindowStartupLocation="CenterScreen"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="PreferSystemChrome"
+        ExtendClientAreaTitleBarHeightHint="38"
         Background="#1E1E1E"
         Foreground="#CCCCCC"
         DragDrop.AllowDrop="True">
 
     <Window.Styles>
-        <Style Selector="ListBox.tab-strip">
-            <Setter Property="Background" Value="#252526" />
+        <Style Selector="FlyoutPresenter.chrome-switcher-flyout">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="#202124" />
+            <Setter Property="BorderBrush" Value="#3C4043" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+        </Style>
+
+        <Style Selector="ListBox.chrome-tab-strip">
+            <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Padding" Value="0" />
         </Style>
-        <Style Selector="ListBox.tab-strip ListBoxItem">
-            <Setter Property="Background" Value="#2D2D2D" />
-            <Setter Property="Foreground" Value="#969696" />
+        <Style Selector="ListBox.chrome-tab-strip ListBoxItem">
+            <Setter Property="Background" Value="#25272D" />
+            <Setter Property="Foreground" Value="#9AA0A6" />
             <Setter Property="Padding" Value="0" />
-            <Setter Property="Margin" Value="0,0,1,0" />
-            <Setter Property="MinHeight" Value="35" />
+            <Setter Property="Margin" Value="0,0,2,0" />
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="CornerRadius" Value="8,8,0,0" />
             <Setter Property="VerticalContentAlignment" Value="Stretch" />
         </Style>
-        <Style Selector="ListBox.tab-strip ListBoxItem:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="#323234" />
-            <Setter Property="Foreground" Value="#D4D4D4" />
+        <Style Selector="ListBox.chrome-tab-strip ListBoxItem /template/ ContentPresenter">
+            <Setter Property="CornerRadius" Value="8,8,0,0" />
         </Style>
-        <Style Selector="ListBox.tab-strip ListBoxItem:selected">
-            <Setter Property="Background" Value="#1E1E1E" />
+        <Style Selector="ListBox.chrome-tab-strip ListBoxItem:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="#2C2F37" />
+            <Setter Property="Foreground" Value="#E2E8F0" />
+        </Style>
+        <Style Selector="ListBox.chrome-tab-strip ListBoxItem:selected">
+            <Setter Property="Background" Value="#323233" />
             <Setter Property="Foreground" Value="#FFFFFF" />
         </Style>
-        <Style Selector="ListBox.tab-strip ListBoxItem:selected /template/ ContentPresenter">
-            <Setter Property="Background" Value="#1E1E1E" />
+        <Style Selector="ListBox.chrome-tab-strip ListBoxItem:selected /template/ ContentPresenter">
+            <Setter Property="Background" Value="#323233" />
             <Setter Property="Foreground" Value="#FFFFFF" />
         </Style>
-        <Style Selector="ListBox.tab-strip ListBoxItem Border.tab-top-accent">
+        <Style Selector="ListBox.chrome-tab-strip ListBoxItem Border.tab-top-accent">
             <Setter Property="Background" Value="Transparent" />
         </Style>
-        <Style Selector="ListBox.tab-strip ListBoxItem:selected Border.tab-top-accent">
-            <Setter Property="Background" Value="#007ACC" />
+        <Style Selector="ListBox.chrome-tab-strip ListBoxItem:selected Border.tab-top-accent">
+            <Setter Property="Background" Value="#38BDF8" />
+        </Style>
+
+        <Style Selector="Button.chrome-circle-btn">
+            <Setter Property="Background" Value="#292C33" />
+            <Setter Property="Foreground" Value="#E2E8F0" />
+            <Setter Property="BorderBrush" Value="#383C46" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="0" />
+        </Style>
+        <Style Selector="Button.chrome-circle-btn:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="#363A45" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
+        </Style>
+        <Style Selector="Button.chrome-circle-btn:disabled /template/ ContentPresenter">
+            <Setter Property="Opacity" Value="0.38" />
+        </Style>
+
+        <Style Selector="Button.tab-close-btn">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#9AA0A6" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Width" Value="18" />
+            <Setter Property="Height" Value="18" />
+        </Style>
+        <Style Selector="Button.tab-close-btn:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="#454954" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="CornerRadius" Value="9" />
+        </Style>
+
+        <Style Selector="TextBox.chrome-tab-search-box:pointerover /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="TextBox.chrome-tab-search-box:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
         </Style>
     </Window.Styles>
 
-    <Grid RowDefinitions="36,*,24">
-        <!-- ==================== TOP COMMAND BAR ==================== -->
-        <Border Grid.Row="0" Background="#323233" BorderBrush="#252526" BorderThickness="0,0,0,1" Padding="10,0">
+    <Grid x:Name="RootChromeGrid" Margin="{Binding #RootWindow.OffScreenMargin}" RowDefinitions="38,36,*,24">
+        <!-- ==================== ROW 0: CHROME-STYLE TOP TITLE BAR & FULL-WIDTH TAB STRIP ==================== -->
+        <Grid x:Name="TopTitleBarRow" Grid.Row="0">
+            <!-- Non-hit-testable chrome surface so empty regions natively pass WM_NCHITTEST -> HTCAPTION (drag, snap layouts, dbl-click maximize) -->
+            <Border Background="#1D1E22" IsHitTestVisible="False" />
+
+            <Grid ColumnDefinitions="Auto,*" Margin="8,4,146,0">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Stretch">
+                    <!-- Far-Left Chrome-Style Tab Search / Open Tabs / Recently Closed Caret -->
+                    <Button x:Name="TabSearchCaretButton"
+                            Classes="chrome-circle-btn"
+                            Width="27"
+                            Height="27"
+                            CornerRadius="13.5"
+                            Margin="0,0,2,3"
+                            VerticalAlignment="Center"
+                            ToolTip.Tip="Search Open &amp; Recently Closed Tabs (Ctrl+Shift+A)">
+                        <Path Data="M 1.5,3.5 L 6,8 L 10.5,3.5"
+                              Stroke="#E2E8F0"
+                              StrokeThickness="1.8"
+                              StrokeLineCap="Round"
+                              StrokeJoin="Round"
+                              Width="12"
+                              Height="11"
+                              HorizontalAlignment="Center"
+                              VerticalAlignment="Center" />
+                        <Button.Flyout>
+                            <Flyout Placement="BottomEdgeAlignedLeft"
+                                    FlyoutPresenterClasses="chrome-switcher-flyout"
+                                    Opening="OnTabSearchFlyoutOpening"
+                                    Opened="OnTabSearchFlyoutOpened">
+                                <Border Width="336" MaxHeight="465" CornerRadius="10" ClipToBounds="True">
+                                    <Grid RowDefinitions="Auto,*">
+                                        <!-- Chrome-Style Search Box -->
+                                        <Border Grid.Row="0"
+                                                Background="#282A2E"
+                                                BorderBrush="#35383F"
+                                                BorderThickness="0,0,0,1"
+                                                Padding="12,8">
+                                            <Grid ColumnDefinitions="Auto,8,*">
+                                                <TextBlock Grid.Column="0"
+                                                           Text="🔍"
+                                                           FontSize="12.5"
+                                                           Foreground="#9AA0A6"
+                                                           VerticalAlignment="Center" />
+                                                <TextBox x:Name="TabSearchInputBox"
+                                                         Classes="chrome-tab-search-box"
+                                                         Grid.Column="2"
+                                                         Watermark="Search Tabs"
+                                                         Background="Transparent"
+                                                         BorderThickness="0"
+                                                         Padding="2,3"
+                                                         FontSize="13"
+                                                         Foreground="#E8EAED"
+                                                         VerticalAlignment="Center"
+                                                         TextChanged="OnTabSearchInputTextChanged"
+                                                         KeyDown="OnTabSearchInputKeyDown" />
+                                            </Grid>
+                                        </Border>
+
+                                        <!-- Open Tabs + Recently Closed Results -->
+                                        <ScrollViewer Grid.Row="1"
+                                                      MaxHeight="400"
+                                                      HorizontalScrollBarVisibility="Disabled"
+                                                      VerticalScrollBarVisibility="Auto">
+                                            <StackPanel x:Name="TabSearchResultsPanel"
+                                                        Spacing="2"
+                                                        Margin="6,8,6,10" />
+                                        </ScrollViewer>
+                                    </Grid>
+                                </Border>
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
+
+                    <!-- Left Overflow Arrow (NO horizontal scrollbar) -->
+                    <Button x:Name="TabScrollLeftBtn"
+                            Classes="chrome-circle-btn"
+                            Width="23"
+                            Height="27"
+                            CornerRadius="6"
+                            Margin="0,0,0,3"
+                            VerticalAlignment="Center"
+                            IsVisible="False"
+                            ToolTip.Tip="Scroll Tabs Left"
+                            Click="OnTabScrollLeftClick">
+                        <Path Data="M 7.5,2 L 2.5,7 L 7.5,12"
+                              Stroke="#E2E8F0"
+                              StrokeThickness="1.8"
+                              StrokeLineCap="Round"
+                              StrokeJoin="Round"
+                              Width="10"
+                              Height="14"
+                              HorizontalAlignment="Center"
+                              VerticalAlignment="Center" />
+                    </Button>
+
+                    <!-- Chrome-Style Tab Strip (Zero Horizontal Scrollbar) -->
+                    <ScrollViewer x:Name="TabStripScrollViewer"
+                                  HorizontalScrollBarVisibility="Hidden"
+                                  VerticalScrollBarVisibility="Disabled"
+                                  HorizontalAlignment="Left"
+                                  VerticalAlignment="Stretch"
+                                  ScrollChanged="OnTabStripScrollChanged"
+                                  PointerWheelChanged="OnTabStripPointerWheelChanged">
+                        <ListBox x:Name="TopTabListBox"
+                                 Classes="chrome-tab-strip"
+                                 ItemsSource="{Binding Tabs}"
+                                 SelectedItem="{Binding ActiveTab, Mode=TwoWay}">
+                            <ListBox.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ListBox.ItemsPanel>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate DataType="models:DocumentTab">
+                                    <Grid RowDefinitions="2,*" MinWidth="112" MaxWidth="220">
+                                        <Border Grid.Row="0"
+                                                Classes="tab-top-accent"
+                                                Height="2"
+                                                CornerRadius="8,8,0,0"
+                                                Margin="6,0" />
+                                        <Grid Grid.Row="1"
+                                              ColumnDefinitions="Auto,6,*,6,Auto"
+                                              Margin="10,0,7,0"
+                                              VerticalAlignment="Center">
+                                            <TextBlock Grid.Column="0"
+                                                       Text="{Binding FileIcon}"
+                                                       FontSize="11.5"
+                                                       VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="2"
+                                                       Text="{Binding DisplayTitle}"
+                                                       FontSize="12"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       VerticalAlignment="Center" />
+                                            <Button Grid.Column="4"
+                                                    Classes="tab-close-btn"
+                                                    Content="×"
+                                                    FontSize="13.5"
+                                                    HorizontalContentAlignment="Center"
+                                                    VerticalContentAlignment="Center"
+                                                    ToolTip.Tip="Close Tab"
+                                                    Command="{Binding #RootWindow.DataContext.CloseTabCommand}"
+                                                    CommandParameter="{Binding}" />
+                                        </Grid>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </ScrollViewer>
+
+                    <!-- Right Overflow Arrow (NO horizontal scrollbar) -->
+                    <Button x:Name="TabScrollRightBtn"
+                            Classes="chrome-circle-btn"
+                            Width="23"
+                            Height="27"
+                            CornerRadius="6"
+                            Margin="0,0,0,3"
+                            VerticalAlignment="Center"
+                            IsVisible="False"
+                            ToolTip.Tip="Scroll Tabs Right"
+                            Click="OnTabScrollRightClick">
+                        <Path Data="M 2.5,2 L 7.5,7 L 2.5,12"
+                              Stroke="#E2E8F0"
+                              StrokeThickness="1.8"
+                              StrokeLineCap="Round"
+                              StrokeJoin="Round"
+                              Width="10"
+                              Height="14"
+                              HorizontalAlignment="Center"
+                              VerticalAlignment="Center" />
+                    </Button>
+
+                    <!-- Chrome-Style '+' New Tab Button Hugging Rightmost Tab -->
+                    <Button x:Name="TopNewTabPlusButton"
+                            Classes="chrome-circle-btn"
+                            Width="27"
+                            Height="27"
+                            CornerRadius="13.5"
+                            Margin="2,0,0,3"
+                            Content="+"
+                            FontSize="16"
+                            FontWeight="SemiBold"
+                            HorizontalContentAlignment="Center"
+                            VerticalContentAlignment="Center"
+                            VerticalAlignment="Center"
+                            ToolTip.Tip="New Tab — Choose file type (Ctrl+N)">
+                        <Button.Flyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedLeft" Opening="OnNewFileFlyoutOpening" />
+                        </Button.Flyout>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Grid>
+
+        <!-- ==================== ROW 1: FULL-WIDTH COMMAND & TOOLS BAR BENEATH TABS ==================== -->
+        <Border Grid.Row="1" Background="#323233" BorderBrush="#252526" BorderThickness="0,0,0,1" Padding="10,0">
             <Grid ColumnDefinitions="Auto,*,Auto">
                 <!-- Left Brand Mark & File Actions -->
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" Margin="2,0,4,0">
                         <Image Source="/Assets/mink-glyph.png"
-                               Height="20"
+                               Height="19"
                                Stretch="Uniform"
                                RenderOptions.BitmapInterpolationMode="HighQuality"
                                VerticalAlignment="Center" />
                         <TextBlock Text="minK"
-                                   FontSize="14"
+                                   FontSize="13.5"
                                    FontWeight="Bold"
                                    Foreground="#F0F4F8"
                                    VerticalAlignment="Center" />
                     </StackPanel>
 
-                    <Border Width="1" Height="16" Background="#48484A" Margin="4,0" />
+                    <Border Width="1" Height="16" Background="#48484A" Margin="3,0" />
 
                     <Button Classes="toolbar-btn"
                             Content="☰"
                             FontSize="14"
                             ToolTip.Tip="Toggle Folder Explorer (Ctrl+B)"
                             Command="{Binding ToggleExplorerCommand}" />
-                    <Button Classes="toolbar-btn"
-                            Content="+ New"
-                            ToolTip.Tip="New Tab (Ctrl+N)"
-                            Command="{Binding NewFileCommand}" />
+                    <Button x:Name="NewFileMenuButton"
+                            Classes="toolbar-btn"
+                            Content="+ New ▾"
+                            ToolTip.Tip="Create a new document (most-used file types appear at the top • Ctrl+N)">
+                        <Button.Flyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedLeft" Opening="OnNewFileFlyoutOpening" />
+                        </Button.Flyout>
+                    </Button>
                     <Button Classes="toolbar-btn"
                             Content="📂 Open File"
                             ToolTip.Tip="Open File (Ctrl+O)"
@@ -87,6 +339,14 @@
                             Content="📁 Open Folder"
                             ToolTip.Tip="Open Project Folder"
                             Command="{Binding OpenFolderCommand}" />
+                    <Button x:Name="RecentFilesMenuButton"
+                            Classes="toolbar-btn"
+                            Content="Recent... ▾"
+                            ToolTip.Tip="Open Recent Documents">
+                        <Button.Flyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedLeft" Opening="OnRecentFilesFlyoutOpening" />
+                        </Button.Flyout>
+                    </Button>
                     <Button Classes="toolbar-btn"
                             Content="💾 Save"
                             ToolTip.Tip="Save Active File (Ctrl+S)"
@@ -95,7 +355,7 @@
                             Content="Save As"
                             ToolTip.Tip="Save Active File As (Ctrl+Shift+S)"
                             Command="{Binding SaveFileAsCommand}" />
-                    <Border Width="1" Height="16" Background="#48484A" Margin="4,0" />
+                    <Border Width="1" Height="16" Background="#48484A" Margin="3,0" />
                     <Button Classes="toolbar-btn"
                             Content="✨ Format"
                             ToolTip.Tip="Format Document (Shift+Alt+F)"
@@ -109,26 +369,17 @@
                             BorderBrush="#B45309"
                             BorderThickness="1"
                             CornerRadius="4"
-                            Padding="8,3"
+                            Padding="8,2"
                             FontSize="11.5"
                             FontWeight="SemiBold" />
-                    <Border Width="1" Height="16" Background="#48484A" Margin="4,0" />
+                    <Border Width="1" Height="16" Background="#48484A" Margin="3,0" />
                     <Button Classes="toolbar-btn"
                             Content="⚙ Preferences"
                             ToolTip.Tip="minK Preferences (Ctrl+,)"
                             Command="{Binding OpenPreferencesCommand}" />
                 </StackPanel>
 
-                <!-- Center Workspace Title -->
-                <TextBlock Grid.Column="1"
-                           Text="{Binding WindowTitle}"
-                           FontSize="12"
-                           Foreground="#9D9D9D"
-                           HorizontalAlignment="Center"
-                           VerticalAlignment="Center"
-                           IsHitTestVisible="False" />
-
-                <!-- Right View & Local AI Controls -->
+                <!-- Right View, GPU Thermal Badge & Local AI Controls -->
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <Button Classes="toolbar-btn"
                             Content="🌐 Preview"
@@ -142,6 +393,59 @@
                             Command="{Binding DetachPreviewCommand}" />
                     <Border Width="1" Height="16" Background="#48484A" Margin="3,0"
                             IsVisible="{Binding CanPreviewActiveWorkspace}" />
+
+                    <!-- Live GPU Hotspot & Color-Coded Flame Thermal Monitor Badge -->
+                    <Button Background="{Binding ThermalBadgeBackgroundBrush}"
+                            BorderBrush="{Binding ThermalBadgeBorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="6,1"
+                            Margin="2,0"
+                            ToolTip.Tip="{Binding ThermalIndicatorTooltip}"
+                            Command="{Binding OpenPreferencesCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <Viewbox Width="26" Height="24" Stretch="Uniform" VerticalAlignment="Center">
+                                <Canvas Width="620" Height="580">
+                                    <!-- Back Layer: Bold Color-Coded Fire Emoji Silhouette (Gray=Cool, Yellow=Warm, Red=Hot) -->
+                                    <Path Fill="{Binding ThermalFlameOuterBrush}"
+                                          Data="M322,4 C384,72 464,142 460,242 C504,212 532,166 524,120 C584,192 612,282 584,376 C556,478 460,554 320,554 C180,554 84,478 56,376 C32,284 62,196 122,128 C114,174 140,216 180,242 C172,136 252,62 322,4 Z" />
+                                    <Path Fill="{Binding ThermalFlameInnerBrush}"
+                                          Data="M322,106 C358,162 412,216 406,294 C434,274 452,244 450,212 C484,260 496,322 478,382 C458,446 398,492 320,492 C242,492 182,446 162,382 C146,324 164,264 198,224 C196,252 212,278 236,296 C230,220 280,156 322,106 Z" />
+
+                                    <!-- Front Layer: User-Provided GPU Icon Centered & Superimposed Over the Flame -->
+                                    <Canvas Canvas.Left="54" Canvas.Top="124" Width="512" Height="448">
+                                        <!-- Semi-translucent dark PCB backing so fine fan blades & fins pop crisply over the flame -->
+                                        <Border Canvas.Left="46"
+                                                Canvas.Top="130"
+                                                Width="460"
+                                                Height="250"
+                                                CornerRadius="16"
+                                                Background="#18191D"
+                                                Opacity="0.82" />
+                                        <Path Fill="#F8FAFC" Data="M480.003,128H48c0-22.056-17.944-40-40-40c-4.418,0-8,3.582-8,8s3.582,8,8,8c13.234,0,24,10.766,24,24v288 c0,4.418,3.582,8,8,8s8-3.582,8-8v-8h16.01C77.238,408,88,397.238,88,384.01V384h392.003C497.646,384,512,369.646,512,352.003 V159.997C512,142.354,497.646,128,480.003,128z M496,352.003c0,8.821-7.176,15.997-15.997,15.997H80c-4.418,0-8,3.582-8,8v8.01 c0,4.406-3.584,7.99-7.99,7.99H48V144h432.003c8.821,0,15.997,7.176,15.997,15.997V352.003z" />
+                                        <Path Fill="#F8FAFC" Data="M240,192c-22.922,0-43.057,12.12-54.363,30.28c-0.784,0.849-1.379,1.856-1.737,2.954c-5.03,9.136-7.9,19.621-7.9,30.766 c0,11.406,3.013,22.115,8.264,31.399c0.187,0.398,0.407,0.778,0.656,1.14C196.078,307.354,216.586,320,240,320 c35.29,0,64-28.71,64-64c0-11.406-3.013-22.115-8.264-31.399c-0.187-0.398-0.407-0.778-0.656-1.14 C283.922,204.646,263.414,192,240,192z M192,256c0-4.395,0.605-8.648,1.717-12.695c3.596,3.178,8.453,6.73,15.035,10.53 c6.376,3.681,11.742,6.078,16.208,7.612c-2.622,2.061-5.987,4.385-10.208,6.821c-8.449,4.878-14.816,7.039-18.36,7.752 C193.58,269.922,192,263.144,192,256z M288,256c0,4.103-0.52,8.087-1.493,11.891c-3.617-3.227-8.542-6.848-15.259-10.726 c-5.96-3.441-11.036-5.758-15.321-7.298c2.483-1.885,5.564-3.966,9.321-6.135c8.447-4.876,14.816-7.039,18.36-7.752 C286.42,242.078,288,248.856,288,256z M273.948,222.099c-4.562,1.524-10.087,3.96-16.699,7.777 c-6.252,3.61-10.952,6.997-14.49,10.051C242.31,236.682,242,232.717,242,228c0-9.763,1.314-16.361,2.469-19.785 C255.934,209.279,266.244,214.384,273.948,222.099z M227.619,209.627C226.655,214.344,226,220.354,226,228 c0,7.056,0.557,12.721,1.401,17.26c-3.022-1.232-6.59-2.938-10.65-5.282c-8.302-4.793-13.33-9.159-15.769-11.883 C207.376,219.18,216.739,212.535,227.619,209.627z M206.049,289.898c4.564-1.524,10.086-3.954,16.702-7.774 c6.252-3.61,10.952-6.997,14.49-10.051C237.69,275.318,238,279.283,238,284c0,9.763-1.314,16.361-2.469,19.785 C224.065,302.721,213.753,297.615,206.049,289.898z M252.381,302.373C253.345,297.656,254,291.646,254,284 c0-7.633-0.653-13.635-1.614-18.347c3.066,1.237,6.708,2.97,10.863,5.368c8.764,5.06,13.892,9.652,16.163,12.33 C273.012,292.546,263.486,299.405,252.381,302.373z" />
+                                        <Path Fill="#F8FAFC" Data="M440,168c-4.418,0-8,3.582-8,8s3.582,8,8,8c8.822,0,16,7.178,16,16v112c0,8.822-7.178,16-16,16H240 c-39.701,0-72-32.299-72-72s32.299-72,72-72h168c4.418,0,8-3.582,8-8s-3.582-8-8-8H240c-48.523,0-88,39.477-88,88s39.477,88,88,88 h200c17.645,0,32-14.355,32-32V200C472,182.355,457.645,168,440,168z" />
+                                        <Path Fill="#F8FAFC" Data="M112,232H88c-8.822,0-16,7.178-16,16v16c0,8.822,7.178,16,16,16h24c8.822,0,16-7.178,16-16v-16 C128,239.178,120.822,232,112,232z M88,264v-16h24l0.001,16H88z" />
+                                        <Path Fill="#F8FAFC" Data="M112,176H88c-8.822,0-16,7.178-16,16v16c0,8.822,7.178,16,16,16h24c8.822,0,16-7.178,16-16v-16 C128,183.178,120.822,176,112,176z M88,208v-16h24l0.001,16H88z" />
+                                        <Path Fill="#F8FAFC" Data="M112,288H88c-8.822,0-16,7.178-16,16v16c0,8.822,7.178,16,16,16h24c8.822,0,16-7.178,16-16v-16 C128,295.178,120.822,288,112,288z M88,320v-16h24l0.001,16H88z" />
+                                        <Path Fill="#F8FAFC" Data="M432,200h-24c-4.418,0-8,3.582-8,8s3.582,8,8,8h24c4.418,0,8-3.582,8-8S436.418,200,432,200z" />
+                                        <Path Fill="#F8FAFC" Data="M432,296h-24c-4.418,0-8,3.582-8,8s3.582,8,8,8h24c4.418,0,8-3.582,8-8S436.418,296,432,296z" />
+                                        <Path Fill="#F8FAFC" Data="M432,224h-24c-4.418,0-8,3.582-8,8s3.582,8,8,8h24c4.418,0,8-3.582,8-8S436.418,224,432,224z" />
+                                        <Path Fill="#F8FAFC" Data="M432,248h-24c-4.418,0-8,3.582-8,8s3.582,8,8,8h24c4.418,0,8-3.582,8-8S436.418,248,432,248z" />
+                                        <Path Fill="#F8FAFC" Data="M432,272h-24c-4.418,0-8,3.582-8,8s3.582,8,8,8h24c4.418,0,8-3.582,8-8S436.418,272,432,272z" />
+                                    </Canvas>
+                                </Canvas>
+                            </Viewbox>
+
+                            <TextBlock Text="{Binding GpuTempBadgeText}"
+                                       IsVisible="{Binding HasGpuTempReading}"
+                                       Foreground="{Binding GpuTempTextBrush}"
+                                       FontSize="11.5"
+                                       FontWeight="SemiBold"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
                     <Button Classes="toolbar-btn"
                             ToolTip.Tip="Show / Hide Local Agent Sidebar"
                             Command="{Binding ToggleChatPaneCommand}">
@@ -164,9 +468,9 @@
             </Grid>
         </Border>
 
-        <!-- ==================== MAIN MULTI-PANE WORKSPACE ==================== -->
+        <!-- ==================== ROW 2: MAIN MULTI-PANE WORKSPACE ==================== -->
         <Grid x:Name="WorkspaceGrid"
-              Grid.Row="1"
+              Grid.Row="2"
               ColumnDefinitions="0,*,4,*,4,355">
 
             <!-- COL 0: Collapsible Folder Explorer -->
@@ -219,61 +523,10 @@
                 </Grid>
             </Border>
 
-            <!-- COL 1: Tabbed Monaco Code Editor -->
-            <Grid Grid.Column="1" RowDefinitions="35,Auto,*">
-                <!-- Row 0: Classic Tab Bar -->
-                <Border Grid.Row="0" Background="#252526" BorderBrush="#1E1E1E" BorderThickness="0,0,0,1">
-                    <Grid ColumnDefinitions="*,Auto">
-                        <ScrollViewer Grid.Column="0"
-                                      HorizontalScrollBarVisibility="Auto"
-                                      VerticalScrollBarVisibility="Disabled">
-                            <ListBox Classes="tab-strip"
-                                     ItemsSource="{Binding Tabs}"
-                                     SelectedItem="{Binding ActiveTab, Mode=TwoWay}">
-                                <ListBox.ItemsPanel>
-                                    <ItemsPanelTemplate>
-                                        <StackPanel Orientation="Horizontal" />
-                                    </ItemsPanelTemplate>
-                                </ListBox.ItemsPanel>
-                                <ListBox.ItemTemplate>
-                                    <DataTemplate DataType="models:DocumentTab">
-                                        <Grid RowDefinitions="2,*">
-                                            <Border Grid.Row="0" Classes="tab-top-accent" Height="2" />
-                                            <StackPanel Grid.Row="1"
-                                                        Orientation="Horizontal"
-                                                        Spacing="8"
-                                                        Margin="12,0,6,0"
-                                                        VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding DisplayTitle}"
-                                                           FontSize="12.5"
-                                                           VerticalAlignment="Center" />
-                                                <Button Classes="toolbar-btn"
-                                                        Content="×"
-                                                        FontSize="14"
-                                                        Padding="5,0"
-                                                        ToolTip.Tip="Close Tab"
-                                                        Command="{Binding #RootWindow.DataContext.CloseTabCommand}"
-                                                        CommandParameter="{Binding}" />
-                                            </StackPanel>
-                                        </Grid>
-                                    </DataTemplate>
-                                </ListBox.ItemTemplate>
-                            </ListBox>
-                        </ScrollViewer>
-
-                        <Button Grid.Column="1"
-                                Classes="toolbar-btn"
-                                Content="+"
-                                FontSize="16"
-                                FontWeight="Bold"
-                                Margin="4,0,6,0"
-                                ToolTip.Tip="New Tab (Ctrl+N)"
-                                Command="{Binding NewFileCommand}" />
-                    </Grid>
-                </Border>
-
-                <!-- Row 1: Whole-Turn Reversible Diff Notification Bar -->
-                <Border Grid.Row="1"
+            <!-- COL 1: Offline Monaco Code Editor (Tabs moved to Chrome-style top title bar) -->
+            <Grid Grid.Column="1" RowDefinitions="Auto,*">
+                <!-- Row 0: Whole-Turn Reversible Diff Notification Bar -->
+                <Border Grid.Row="0"
                         Background="#1A2C21"
                         BorderBrush="#2EA043"
                         BorderThickness="0,0,0,1"
@@ -303,9 +556,9 @@
                     </Grid>
                 </Border>
 
-                <!-- Row 2: Offline Monaco Surface -->
+                <!-- Row 1: Offline Monaco Surface -->
                 <controls:PlatformWebView x:Name="MonacoSurface"
-                                          Grid.Row="2"
+                                          Grid.Row="1"
                                           AllowDefaultContextMenu="False"
                                           AllowBrowserZoom="False"
                                           UseDarkCanvas="True" />
@@ -400,11 +653,12 @@
                         </Grid>
                     </Border>
 
-                    <controls:PlatformWebView x:Name="DockedPreviewSurfaceControl"
-                                              Grid.Row="1"
-                                              AllowDefaultContextMenu="True"
-                                              AllowBrowserZoom="True"
-                                              EnableInspectInCodeMenu="True" />
+                    <Border Grid.Row="1" Background="{Binding PreviewCanvasBackground}">
+                        <controls:PlatformWebView x:Name="DockedPreviewSurfaceControl"
+                                                  AllowDefaultContextMenu="True"
+                                                  AllowBrowserZoom="True"
+                                                  EnableInspectInCodeMenu="True" />
+                    </Border>
                 </Grid>
             </Border>
 
@@ -531,6 +785,79 @@
                                                     Padding="10,8"
                                                     HorizontalAlignment="Stretch">
                                                 <StackPanel Spacing="8">
+                                                    <!-- Scoped Team Pipeline Step Tracker -->
+                                                    <Border Background="#17191D"
+                                                            BorderBrush="#323846"
+                                                            BorderThickness="1"
+                                                            CornerRadius="5"
+                                                            Padding="8,7"
+                                                            IsVisible="{Binding IsTeamPipeline}">
+                                                        <StackPanel Spacing="6">
+                                                            <TextBlock Text="{Binding TeamPipelineHeader}"
+                                                                       FontSize="11"
+                                                                       FontWeight="SemiBold"
+                                                                       Foreground="#A5B4FC"
+                                                                       TextWrapping="Wrap" />
+
+                                                            <ItemsControl ItemsSource="{Binding TeamSteps}">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate DataType="models:TeamPipelineStep">
+                                                                        <Grid ColumnDefinitions="16,*" Margin="0,2">
+                                                                            <TextBlock Grid.Column="0"
+                                                                                       Text="{Binding StatusGlyph}"
+                                                                                       FontSize="11"
+                                                                                       FontWeight="Bold"
+                                                                                       Foreground="{Binding StatusBrush}"
+                                                                                       VerticalAlignment="Top" />
+                                                                            <StackPanel Grid.Column="1" Spacing="1">
+                                                                                <TextBlock Text="{Binding Title}"
+                                                                                           FontSize="11.5"
+                                                                                           FontWeight="SemiBold"
+                                                                                           Foreground="{Binding TitleBrush}"
+                                                                                           TextWrapping="Wrap" />
+                                                                                <TextBlock Text="{Binding Detail}"
+                                                                                           FontSize="10.5"
+                                                                                           Foreground="#8C96A6"
+                                                                                           TextWrapping="Wrap"
+                                                                                           IsVisible="{Binding HasDetail}" />
+                                                                            </StackPanel>
+                                                                        </Grid>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+
+                                                            <!-- Inter-Turn Pause / Thermal Guard Banner -->
+                                                            <Border Background="#2A2013"
+                                                                    BorderBrush="#B45309"
+                                                                    BorderThickness="1"
+                                                                    CornerRadius="4"
+                                                                    Padding="7,5"
+                                                                    IsVisible="{Binding HasInterTurnBanner}">
+                                                                <StackPanel Spacing="5">
+                                                                    <TextBlock Text="{Binding InterTurnBanner}"
+                                                                               FontSize="11"
+                                                                               Foreground="#FCD34D"
+                                                                               TextWrapping="Wrap" />
+                                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                                        <Button Classes="accent-btn"
+                                                                                Content="▶ Resume Now"
+                                                                                Padding="8,2"
+                                                                                FontSize="11"
+                                                                                IsVisible="{Binding IsPausedBetweenTurns}"
+                                                                                Command="{Binding #RootWindow.DataContext.ToggleTeamPauseCommand}" />
+                                                                        <Button Classes="toolbar-btn"
+                                                                                Content="⚡ Override Thermal Wait"
+                                                                                Padding="8,2"
+                                                                                FontSize="11"
+                                                                                Background="#3B2712"
+                                                                                IsVisible="{Binding IsThermalCooling}"
+                                                                                Command="{Binding #RootWindow.DataContext.BypassThermalWaitCommand}" />
+                                                                    </StackPanel>
+                                                                </StackPanel>
+                                                            </Border>
+                                                        </StackPanel>
+                                                    </Border>
+
                                                     <SelectableTextBlock Text="{Binding AssistantMessage}"
                                                                          FontSize="12.5"
                                                                          Foreground="#D4D4D4"
@@ -593,7 +920,7 @@
                             BorderThickness="0,1,0,0"
                             Padding="10">
                         <StackPanel Spacing="7">
-                            <Grid ColumnDefinitions="Auto,*">
+                            <Grid ColumnDefinitions="Auto,6,Auto,*">
                                 <Button Grid.Column="0"
                                         Content="{Binding AgentModeLabel}"
                                         Background="{Binding AgentModePillBg}"
@@ -607,7 +934,21 @@
                                         ToolTip.Tip="Toggle between applying marked edits to the active document vs pure chat Q&amp;A"
                                         Command="{Binding ToggleAgentEditModeCommand}" />
 
-                                <TextBlock Grid.Column="1"
+                                <Button Grid.Column="2"
+                                        Content="{Binding AgentPipelineModeLabel}"
+                                        Background="{Binding AgentPipelineModePillBg}"
+                                        Foreground="#CBD5E1"
+                                        BorderBrush="#475569"
+                                        BorderThickness="1"
+                                        CornerRadius="4"
+                                        Padding="7,2"
+                                        FontSize="11"
+                                        FontWeight="SemiBold"
+                                        IsVisible="{Binding IsAgentEditMode}"
+                                        ToolTip.Tip="{Binding AgentPipelineModeTooltip}"
+                                        Command="{Binding CycleAgentPipelineModeCommand}" />
+
+                                <TextBlock Grid.Column="3"
                                            Text="{Binding ChatTargetLabel}"
                                            FontSize="11"
                                            Foreground="#8A8A8A"
@@ -619,7 +960,7 @@
 
                             <TextBox x:Name="ChatPromptBox"
                                      Text="{Binding ChatInput, Mode=TwoWay}"
-                                     Watermark="Ask local Qwen to edit active file... (Enter to send, Shift+Enter for newline)"
+                                     Watermark="{Binding ChatPromptWatermark}"
                                      AcceptsReturn="True"
                                      TextWrapping="Wrap"
                                      MinHeight="64"
@@ -636,6 +977,21 @@
                                            VerticalAlignment="Center" />
 
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                    <Button Classes="accent-btn"
+                                            Content="+ Note"
+                                            Padding="10,5"
+                                            FontSize="11.5"
+                                            ToolTip.Tip="Inject question or steering note for Orchestrator review"
+                                            IsVisible="{Binding IsTeamRunActive}"
+                                            Command="{Binding InjectTeamNoteCommand}" />
+                                    <Button Classes="toolbar-btn"
+                                            Content="{Binding TeamPauseButtonText}"
+                                            Padding="10,5"
+                                            FontSize="11.5"
+                                            Background="#2D2D34"
+                                            ToolTip.Tip="Pause or resume cleanly between team worker turns"
+                                            IsVisible="{Binding IsTeamRunActive}"
+                                            Command="{Binding ToggleTeamPauseCommand}" />
                                     <Button Classes="danger-btn"
                                             Content="■ Stop"
                                             Padding="12,5"
@@ -654,8 +1010,8 @@
             </Border>
         </Grid>
 
-        <!-- ==================== CLASSIC BLUE BOTTOM STATUS BAR ==================== -->
-        <Border Grid.Row="2" Background="#007ACC" Padding="10,0">
+        <!-- ==================== ROW 3: CLASSIC BLUE BOTTOM STATUS BAR ==================== -->
+        <Border Grid.Row="3" Background="#007ACC" Padding="10,0">
             <Grid ColumnDefinitions="Auto,*,Auto">
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
                     <Button Background="Transparent"

@@ -144,9 +144,7 @@ namespace mink.Controls
                 }
 
                 _controller = controller;
-                _controller.DefaultBackgroundColor = UseDarkCanvas
-                    ? System.Drawing.Color.FromArgb(255, 30, 30, 30)
-                    : System.Drawing.Color.White;
+                ApplyNativeControllerBackground(UseDarkCanvas);
 
                 _webView = _controller.CoreWebView2;
                 _webView.Settings.AreDefaultContextMenusEnabled = AllowDefaultContextMenu;
@@ -303,6 +301,12 @@ namespace mink.Controls
 
         public void MapLocalFolder(string virtualHostName, string folderPath)
         {
+            if (!Dispatcher.UIThread.CheckAccess())
+            {
+                Dispatcher.UIThread.Post(() => MapLocalFolder(virtualHostName, folderPath));
+                return;
+            }
+
             _virtualHosts[virtualHostName] = folderPath;
             if (_webView != null && Directory.Exists(folderPath))
             {
@@ -315,6 +319,11 @@ namespace mink.Controls
 
         public Task NavigateAsync(string url)
         {
+            if (!Dispatcher.UIThread.CheckAccess())
+            {
+                return Dispatcher.UIThread.InvokeAsync(() => NavigateAsync(url));
+            }
+
             if (_isReady && _webView != null)
             {
                 _webView.Navigate(url);
@@ -331,6 +340,11 @@ namespace mink.Controls
 
         public Task NavigateToStringAsync(string htmlContent)
         {
+            if (!Dispatcher.UIThread.CheckAccess())
+            {
+                return Dispatcher.UIThread.InvokeAsync(() => NavigateToStringAsync(htmlContent));
+            }
+
             if (_isReady && _webView != null)
             {
                 _webView.NavigateToString(htmlContent);
@@ -347,6 +361,11 @@ namespace mink.Controls
 
         public Task PostJsonMessageAsync(string jsonPayload)
         {
+            if (!Dispatcher.UIThread.CheckAccess())
+            {
+                return Dispatcher.UIThread.InvokeAsync(() => PostJsonMessageAsync(jsonPayload));
+            }
+
             if (_isReady && _webView != null)
             {
                 _webView.PostWebMessageAsJson(jsonPayload);
@@ -363,6 +382,11 @@ namespace mink.Controls
 
         public async Task<string?> ExecuteScriptAsync(string javascript)
         {
+            if (!Dispatcher.UIThread.CheckAccess())
+            {
+                return await Dispatcher.UIThread.InvokeAsync(() => ExecuteScriptAsync(javascript));
+            }
+
             if (_isReady && _webView != null)
             {
                 return await _webView.ExecuteScriptAsync(javascript);
@@ -386,6 +410,11 @@ namespace mink.Controls
 
         public Task ReloadAsync()
         {
+            if (!Dispatcher.UIThread.CheckAccess())
+            {
+                return Dispatcher.UIThread.InvokeAsync(ReloadAsync);
+            }
+
             if (_isReady && _webView != null)
             {
                 _webView.Reload();
@@ -393,57 +422,100 @@ namespace mink.Controls
             return Task.CompletedTask;
         }
 
+        private void ApplyNativeControllerBackground(bool darkCanvas)
+        {
+            if (_controller == null || _isDestroyed) return;
+
+            if (darkCanvas)
+            {
+                _controller.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 30, 30, 30);
+            }
+            else
+            {
+                // Nudge past WebView2's internal C++ cached-white equality short-circuit so DirectComposition
+                // always receives an explicit opaque 0xFFFFFFFF backdrop update instead of staying transparent.
+                _controller.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 254, 254, 255);
+                _controller.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 255, 255, 255);
+            }
+        }
+
         public void SetDefaultBackgroundColor(bool darkCanvas)
         {
-            UseDarkCanvas = darkCanvas;
-            if (_controller != null && !_isDestroyed)
+            if (!Dispatcher.UIThread.CheckAccess())
             {
-                _controller.DefaultBackgroundColor = darkCanvas
-                    ? System.Drawing.Color.FromArgb(255, 30, 30, 30)
-                    : System.Drawing.Color.White;
+                Dispatcher.UIThread.Post(() => SetDefaultBackgroundColor(darkCanvas));
+                return;
             }
+
+            UseDarkCanvas = darkCanvas;
+            ApplyNativeControllerBackground(darkCanvas);
 
             if (EnableInspectInCodeMenu && _isReady && _webView != null)
             {
-                _ = ApplyDarkSchemeOverrideToDocumentAsync(darkCanvas);
+                _ = ApplyCanvasSchemeToDocumentAsync(darkCanvas);
             }
         }
 
         private void OnCoreNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
         {
-            if (EnableInspectInCodeMenu && UseDarkCanvas && _isReady && _webView != null)
+            if (EnableInspectInCodeMenu && _isReady && _webView != null)
             {
-                _ = ApplyDarkSchemeOverrideToDocumentAsync(true);
+                _ = ApplyCanvasSchemeToDocumentAsync(UseDarkCanvas);
             }
         }
 
-        private Task ApplyDarkSchemeOverrideToDocumentAsync(bool enableDark)
+        private Task ApplyCanvasSchemeToDocumentAsync(bool enableDark)
         {
             if (_webView == null || !_isReady) return Task.CompletedTask;
 
-            string script = enableDark
-                ? """
-                  (function() {
-                      if (!document.getElementById('__mink_dark_canvas')) {
-                          var st = document.createElement('style');
-                          st.id = '__mink_dark_canvas';
-                          st.textContent = ':where(:root){color-scheme:dark;background-color:#1e1e1e;color:#e2e8f0;}';
-                          (document.head || document.documentElement).prepend(st);
-                      }
-                  })();
-                  """
-                : """
-                  (function() {
-                      var st = document.getElementById('__mink_dark_canvas');
-                      if (st) st.remove();
-                  })();
-                  """;
+            string darkFlag = enableDark ? "true" : "false";
+            string script = $$"""
+            (function() {
+                var enableDark = {{darkFlag}};
+                var oldDark = document.getElementById('__mink_dark_canvas');
+                if (oldDark) oldDark.remove();
+
+                var st = document.getElementById('__mink_canvas_scheme');
+                if (!st) {
+                    st = document.createElement('style');
+                    st.id = '__mink_canvas_scheme';
+                    (document.head || document.documentElement).prepend(st);
+                }
+
+                var opaqueRule = enableDark
+                    ? ':where(:root){color-scheme:dark;background-color:#1e1e1e;color:#e2e8f0;}'
+                    : ':where(:root){color-scheme:light;background-color:#ffffff;color:#000000;}';
+                var probeRule = enableDark
+                    ? ':where(:root){color-scheme:dark;color:#e2e8f0;}'
+                    : ':where(:root){color-scheme:light;color:#000000;}';
+
+                st.textContent = probeRule;
+                if (document.body && window.getComputedStyle) {
+                    var htmlCs = window.getComputedStyle(document.documentElement);
+                    var bodyCs = window.getComputedStyle(document.body);
+                    var isTransp = function(c) { return !c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)'; };
+                    var htmlHasBg = !isTransp(htmlCs.backgroundColor) || (htmlCs.backgroundImage && htmlCs.backgroundImage !== 'none');
+                    var bodyHasBg = !isTransp(bodyCs.backgroundColor) || (bodyCs.backgroundImage && bodyCs.backgroundImage !== 'none');
+                    if (!htmlHasBg && !bodyHasBg) {
+                        st.textContent = opaqueRule;
+                    }
+                } else {
+                    st.textContent = opaqueRule;
+                }
+            })();
+            """;
 
             return _webView.ExecuteScriptAsync(script);
         }
 
         public void Focus()
         {
+            if (!Dispatcher.UIThread.CheckAccess())
+            {
+                Dispatcher.UIThread.Post(Focus);
+                return;
+            }
+
             if (_controller != null && _isReady)
             {
                 _controller.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);

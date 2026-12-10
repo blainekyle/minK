@@ -99,9 +99,7 @@ namespace mink.Services
                 bool safeFullReplace =
                     string.IsNullOrWhiteSpace(normOriginal) ||
                     origLines <= 30 ||
-                    candLines >= (int)(origLines * 0.45) ||
-                    (normOriginal.Contains("<html", StringComparison.OrdinalIgnoreCase) &&
-                     candidate.Contains("<html", StringComparison.OrdinalIgnoreCase));
+                    candLines >= (int)(origLines * 0.65);
 
                 if (safeFullReplace && candidate != normOriginal)
                 {
