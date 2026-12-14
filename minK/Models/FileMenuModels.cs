@@ -33,7 +33,8 @@ namespace mink.Models
         string? FilePath,
         string Language,
         string LastContentSnapshot,
-        DateTimeOffset ClosedAtUtc)
+        DateTimeOffset ClosedAtUtc,
+        string? CompanionBaseDirectory = null)
     {
         public string Icon => NewFileTypeCatalog.GetFileIcon(FilePath ?? Title, Language);
 

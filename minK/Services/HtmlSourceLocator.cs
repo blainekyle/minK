@@ -73,6 +73,16 @@ namespace mink.Services
                         continue;
                     }
 
+                    // Resolve virtualized preview Base64 URLs (https://mink.b64/p-<hash>-<prefix4>.<ext>) back to data:...;base64,<prefix4>
+                    var b64PreviewMatch = Regex.Match(attrVal, @"^https?://mink\.b64/p-[0-9a-f]+-([a-z0-9]{1,4})\.[a-z0-9]+$", RegexOptions.IgnoreCase);
+                    if (b64PreviewMatch.Success)
+                    {
+                        string prefix4 = b64PreviewMatch.Groups[1].Value;
+                        string b64AttrPattern = $@"(?i)<\s*{Regex.Escape(tagLower)}\b[^>]*\b{Regex.Escape(attrName)}\s*=\s*[""']\s*data:[^""']*;\s*base64,\s*{Regex.Escape(prefix4)}";
+                        var b64LineMatch = SearchLinesWithRegex(lines, b64AttrPattern);
+                        if (b64LineMatch.HasValue) return b64LineMatch;
+                    }
+
                     string attrPattern = $@"(?i)<\s*{Regex.Escape(tagLower)}\b[^>]*\b{Regex.Escape(attrName)}\s*=\s*[""']\s*{Regex.Escape(attrVal)}\s*[""']";
                     var match = SearchLinesWithRegex(lines, attrPattern);
                     if (match.HasValue) return match;

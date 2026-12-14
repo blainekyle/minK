@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.2.0",
+    [string]$Version = "1.2.1",
     [switch]$SkipTests,
     [switch]$SkipCoat
 )
@@ -14,6 +14,7 @@ $SolutionFile = Join-Path $RepoRoot "minK.sln"
 
 $MainStagingDir = Join-Path $PSScriptRoot "staging\win-x64"
 $CoatStagingDir = Join-Path $PSScriptRoot "staging\coat-win-x64"
+$IsccOutStagingDir = Join-Path $PSScriptRoot "staging\out"
 $DistDir = Join-Path $RepoRoot "dist"
 
 $MainIssFile = Join-Path $PSScriptRoot "minK.iss"
@@ -69,8 +70,10 @@ $ShContent = [System.IO.File]::ReadAllText($ShShim).Replace("`r`n", "`n")
 [System.IO.File]::WriteAllText($ShShim, $ShContent, (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host "==> [4/5] Compiling minK Windows installer package..." -ForegroundColor Cyan
-& $IsccExe "/DMyAppVersion=$Version" "/DPublishDir=$MainStagingDir" "/DOutputDirectory=$DistDir" $MainIssFile
+New-Item -ItemType Directory -Path $IsccOutStagingDir -Force | Out-Null
+& $IsccExe "/DMyAppVersion=$Version" "/DPublishDir=$MainStagingDir" "/DOutputDirectory=$IsccOutStagingDir" $MainIssFile
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation (minK) failed." }
+Move-Item -Path (Join-Path $IsccOutStagingDir "minK-Setup-$Version-win-x64.exe") -Destination (Join-Path $DistDir "minK-Setup-$Version-win-x64.exe") -Force
 
 $BuiltFiles = @("minK-Setup-$Version-win-x64.exe")
 
@@ -103,8 +106,9 @@ if (-not $SkipCoat) {
         -o $CoatStagingDir
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish (minK.Coat) failed." }
 
-    & $IsccExe "/DMyAppVersion=$Version" "/DPublishDir=$CoatStagingDir" "/DOutputDirectory=$DistDir" $CoatIssFile
+    & $IsccExe "/DMyAppVersion=$Version" "/DPublishDir=$CoatStagingDir" "/DOutputDirectory=$IsccOutStagingDir" $CoatIssFile
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation (minK COAT) failed." }
+    Move-Item -Path (Join-Path $IsccOutStagingDir "minK-COAT-Setup-$Version-win-x64.exe") -Destination (Join-Path $DistDir "minK-COAT-Setup-$Version-win-x64.exe") -Force
 
     $BuiltFiles += "minK-COAT-Setup-$Version-win-x64.exe"
 }

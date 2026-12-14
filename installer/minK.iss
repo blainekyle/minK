@@ -4,7 +4,7 @@
 
 #define MyAppName "minK"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2.0"
+  #define MyAppVersion "1.2.1"
 #endif
 #define MyAppPublisher "minK"
 #define MyAppExeName "minK.exe"
@@ -30,7 +30,10 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 ChangesAssociations=yes
 ChangesEnvironment=yes
-CloseApplications=yes
+; Disable Windows Restart Manager's slow 430-DLL module scan (which hangs on "Preparing to Install"
+; when WebView2 child processes are active) in favor of an instant [Code] running-app Retry/Cancel check.
+CloseApplications=no
+RestartApplications=no
 SetupIconFile=..\minK\Assets\mink.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
@@ -54,6 +57,7 @@ Name: "addtopath"; Description: "Add ""mink"" to PATH (enables running ""mink"" 
 
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "bin\mink.cmd"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "bin\mink"; DestDir: "{app}\bin"; Flags: ignoreversion
 
@@ -239,6 +243,178 @@ Root: HKA; Subkey: "Software\Classes\.sql"; ValueType: string; ValueName: ""; Va
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+type
+  TPidArray = array[0..4095] of Cardinal;
+
+function K32EnumProcesses(var lpidProcess: TPidArray; cb: Cardinal; var lpcbNeeded: Cardinal): Boolean;
+  external 'K32EnumProcesses@kernel32.dll stdcall';
+function OpenProcess(dwDesiredAccess: Cardinal; bInheritHandle: Boolean; dwProcessId: Cardinal): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function QueryFullProcessImageNameW(hProcess: THandle; dwFlags: Cardinal; lpExeName: String; var lpdwSize: Cardinal): Boolean;
+  external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function IsExeProcessRunning(const TargetExeName: String): Boolean;
+var
+  Pids: TPidArray;
+  BytesReturned, Count, I, BufLen: Cardinal;
+  ProcHandle: THandle;
+  PathBuf, FileNameOnly: String;
+begin
+  Result := False;
+  BytesReturned := 0;
+  if not K32EnumProcesses(Pids, 16384, BytesReturned) then
+    Exit;
+
+  Count := BytesReturned div 4;
+  if Count > 4096 then
+    Count := 4096;
+
+  for I := 0 to Count - 1 do
+  begin
+    if Pids[I] = 0 then
+      Continue;
+
+    ProcHandle := OpenProcess($1000, False, Pids[I]);
+    if ProcHandle <> 0 then
+    begin
+      try
+        BufLen := 1024;
+        PathBuf := StringOfChar(' ', 1024);
+        if QueryFullProcessImageNameW(ProcHandle, 0, PathBuf, BufLen) and (BufLen > 0) then
+        begin
+          FileNameOnly := ExtractFileName(Copy(PathBuf, 1, Integer(BufLen)));
+          if CompareText(FileNameOnly, TargetExeName) = 0 then
+          begin
+            Result := True;
+            Exit;
+          end;
+        end;
+      finally
+        CloseHandle(ProcHandle);
+      end;
+    end;
+  end;
+end;
+
+function IsMinKRunning(): Boolean;
+begin
+  Result :=
+    CheckForMutexes('Local\minK_Editor_Running_Mutex,minK_Editor_Running_Mutex') or
+    IsExeProcessRunning('{#MyAppExeName}');
+end;
+
+function WaitForMinKToClose(MaxWaitMs: Integer): Boolean;
+var
+  Elapsed: Integer;
+  WasRunning: Boolean;
+begin
+  Elapsed := 0;
+  WasRunning := False;
+  while IsMinKRunning() do
+  begin
+    WasRunning := True;
+    if Elapsed >= MaxWaitMs then
+    begin
+      Result := False;
+      Exit;
+    end;
+    Sleep(200);
+    Elapsed := Elapsed + 200;
+  end;
+
+  // Brief settle pause after minK exits so WebView2 child processes release DLL handles
+  if WasRunning then
+    Sleep(450);
+
+  Result := True;
+end;
+
+function PromptUserToCloseMinK(InitialGraceMs: Integer): Boolean;
+var
+  Choice: Integer;
+begin
+  if WaitForMinKToClose(InitialGraceMs) then
+  begin
+    Result := True;
+    Exit;
+  end;
+
+  if WizardSilent then
+  begin
+    Result := WaitForMinKToClose(5000);
+    Exit;
+  end;
+
+  while not WaitForMinKToClose(0) do
+  begin
+    Choice := MsgBox(
+      'minK is currently running.' + #13#10 + #13#10 +
+      'Please save your open work, close minK, and then click Retry to continue installation.',
+      mbError,
+      MB_RETRYCANCEL);
+
+    if Choice <> IDRETRY then
+    begin
+      Result := False;
+      Exit;
+    end;
+
+    if WaitForMinKToClose(1800) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+
+  Result := True;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if CurPageID = wpReady then
+  begin
+    Result := PromptUserToCloseMinK(600);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if not PromptUserToCloseMinK(1000) then
+  begin
+    Result := 'minK is still running. Please save your work, close minK, and run Setup again.';
+  end;
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  Result := True;
+  while IsMinKRunning() do
+  begin
+    if UninstallSilent then
+    begin
+      Result := WaitForMinKToClose(4000);
+      Exit;
+    end;
+
+    if MsgBox(
+      'minK is currently running.' + #13#10 + #13#10 +
+      'Please save your open work, close minK, and then click Retry to continue uninstalling.',
+      mbError,
+      MB_RETRYCANCEL) <> IDRETRY then
+    begin
+      Result := False;
+      Exit;
+    end;
+
+    if WaitForMinKToClose(1800) then
+      Break;
+  end;
+end;
+
 procedure GetEnvRootAndKey(var RootKey: Integer; var SubKeyName: String);
 begin
   if IsAdminInstallMode then

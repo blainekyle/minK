@@ -7,6 +7,7 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using mink.Models;
+using mink.Services;
 using mink.ViewModels;
 using System;
 using System.Collections.Generic;
@@ -28,6 +29,8 @@ public partial class MainWindow : Window
     private double _lastExplorerWidth = 215;
     private double _lastChatWidth = 355;
     private int _scrollQueued;
+    private bool _shutdownConfirmed;
+    private bool _isWindowClosePromptOpen;
 
     private readonly ObservableCollection<object> _topNewTabMenuItems = new();
     private readonly ObservableCollection<object> _toolbarNewFileMenuItems = new();
@@ -40,6 +43,7 @@ public partial class MainWindow : Window
 
         DataContextChanged += OnDataContextChanged;
         Opened += OnWindowOpened;
+        Closing += OnWindowClosing;
         Closed += OnWindowClosed;
         SizeChanged += OnWindowSizeChanged;
 
@@ -93,9 +97,70 @@ public partial class MainWindow : Window
         ScheduleTabStripLayoutSync(scrollActiveIntoView: true);
     }
 
+    private void OnWindowClosing(object? sender, WindowClosingEventArgs e)
+    {
+        if (_shutdownConfirmed || _vm == null)
+        {
+            return;
+        }
+
+        var dirtyTabs = _vm.Tabs.Where(t => t.IsDirty).ToList();
+        if (dirtyTabs.Count == 0)
+        {
+            return;
+        }
+
+        e.Cancel = true;
+        if (_isWindowClosePromptOpen)
+        {
+            return;
+        }
+
+        _ = HandleWindowClosingWithDirtyTabsAsync(dirtyTabs);
+    }
+
+    private async Task HandleWindowClosingWithDirtyTabsAsync(List<DocumentTab> dirtyTabs)
+    {
+        if (_vm == null) return;
+        _isWindowClosePromptOpen = true;
+        try
+        {
+            var dlg = CloseActionWindow.ForMultipleDirtyTabsCloseApp(dirtyTabs.Select(t => t.Title).ToList());
+            await dlg.ShowDialog<bool>(this);
+
+            if (dlg.Decision == TabCloseUserDecision.Cancel)
+            {
+                return;
+            }
+
+            if (dlg.Decision == TabCloseUserDecision.SaveAndProceed)
+            {
+                foreach (var tab in dirtyTabs)
+                {
+                    if (_vm.Tabs.Contains(tab) && tab.IsDirty)
+                    {
+                        bool saved = await _vm.SaveSpecificTabAsync(tab);
+                        if (!saved)
+                        {
+                            return; // Canceled Save As -> abort closing minK
+                        }
+                    }
+                }
+            }
+
+            _shutdownConfirmed = true;
+            _vm.RequestGracefulShutdown?.Invoke();
+        }
+        finally
+        {
+            _isWindowClosePromptOpen = false;
+        }
+    }
+
     private void OnWindowClosed(object? sender, EventArgs e)
     {
         _vm?.StopLiveThermalPolling();
+        _vm?.DisposePreviewDirectoryWatcher();
         if (_detachedPreviewWindow != null)
         {
             _detachedPreviewWindow.Close();
@@ -336,6 +401,7 @@ public partial class MainWindow : Window
         {
             Dispatcher.UIThread.Post(() =>
             {
+                _shutdownConfirmed = true;
                 if (_detachedPreviewWindow != null)
                 {
                     _detachedPreviewWindow.Close();
@@ -359,6 +425,45 @@ public partial class MainWindow : Window
             await dlg.ShowDialog<bool>(this);
             return (dlg.Confirmed, dlg.DontAskAgain);
         };
+
+        vm.ConfirmLastTabCloseAppDialog = async (isDirty, fileName) =>
+        {
+            var dlg = isDirty
+                ? CloseActionWindow.ForDirtyLastTabCloseApp(fileName)
+                : CloseActionWindow.ForCleanLastTabCloseApp();
+            await dlg.ShowDialog<bool>(this);
+            return dlg.Decision;
+        };
+
+        vm.ConfirmDirtyTabCloseDialog = async fileName =>
+        {
+            var dlg = CloseActionWindow.ForDirtySingleTabClose(fileName);
+            await dlg.ShowDialog<bool>(this);
+            return dlg.Decision;
+        };
+
+        vm.ConfirmCreateMissingLinkedFileDialog = async (displayRef, expectedPath) =>
+        {
+            var dlg = CloseActionWindow.ForMissingLinkedFile(displayRef, expectedPath);
+            await dlg.ShowDialog<bool>(this);
+            return dlg.Decision == TabCloseUserDecision.SaveAndProceed;
+        };
+
+        vm.PromptStartupChoiceOnDemoCloseDialog = async currentSettings =>
+        {
+            var dlg = new StartupChoiceWindow(currentSettings, openedFromPreferences: false);
+            await dlg.ShowDialog<bool>(this);
+            return dlg.Result;
+        };
+
+        vm.PromptDuplicateBase64ResolutionDialog = async (notices, docLang) =>
+        {
+            var dlg = new DuplicateBase64Window(notices, docLang);
+            await dlg.ShowDialog<bool>(this);
+            return dlg.SelectedMode;
+        };
+
+        vm.PickSaveAssetFileDialog = PickSaveAssetFileAsync;
 
         vm.RequestOpenDetachedPreviewWindow = () =>
         {
@@ -831,6 +936,14 @@ public partial class MainWindow : Window
             e.Handled = true;
             _vm.NewFileCommand.Execute(null);
         }
+        else if (ctrl && e.Key == Key.W)
+        {
+            e.Handled = true;
+            if (_vm.ActiveTab != null)
+            {
+                _vm.CloseTabCommand.Execute(_vm.ActiveTab);
+            }
+        }
         else if (ctrl && e.Key == Key.B)
         {
             e.Handled = true;
@@ -919,6 +1032,41 @@ public partial class MainWindow : Window
             Title = "Save File — minK",
             SuggestedFileName = suggestedFileName,
             DefaultExtension = defaultExt,
+            FileTypeChoices = choices
+        });
+
+        return file?.TryGetLocalPath();
+    }
+
+    private async Task<string?> PickSaveAssetFileAsync(string suggestedFileName, string? startFolder)
+    {
+        string rawExt = Path.GetExtension(suggestedFileName).TrimStart('.').ToLowerInvariant();
+        string defaultExt = string.IsNullOrWhiteSpace(rawExt) ? "bin" : rawExt;
+
+        IStorageFolder? suggestedStart = null;
+        if (!string.IsNullOrWhiteSpace(startFolder) && Directory.Exists(startFolder))
+        {
+            try
+            {
+                suggestedStart = await StorageProvider.TryGetFolderFromPathAsync(startFolder);
+            }
+            catch
+            {
+            }
+        }
+
+        var choices = new List<FilePickerFileType>
+        {
+            new($"{defaultExt.ToUpperInvariant()} Asset") { Patterns = new[] { $"*.{defaultExt}" } },
+            FilePickerFileTypes.All
+        };
+
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Extract & Save Embedded Asset — minK",
+            SuggestedFileName = suggestedFileName,
+            DefaultExtension = defaultExt,
+            SuggestedStartLocation = suggestedStart,
             FileTypeChoices = choices
         });
 

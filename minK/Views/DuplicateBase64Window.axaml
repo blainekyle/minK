@@ -1,0 +1,68 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="mink.Views.DuplicateBase64Window"
+        Title="Repeated Base64 Asset Detected — minK"
+        Icon="/Assets/mink.ico"
+        Width="530"
+        Height="350"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#1E1E1E"
+        Foreground="#CCCCCC">
+
+    <Grid RowDefinitions="*,Auto" Margin="20,18,20,18">
+        <StackPanel Grid.Row="0" Spacing="10">
+            <TextBlock Text="Agent Repeated an Inline Base64 Asset"
+                       FontSize="15.5"
+                       FontWeight="SemiBold"
+                       Foreground="#F0F4F8" />
+
+            <TextBlock x:Name="SummaryTextBlock"
+                       Text="The proposed edits repeat an inline Base64 asset multiple times. Expanding full copies directly into the document will increase file size."
+                       FontSize="12.5"
+                       Foreground="#B0B8C4"
+                       TextWrapping="Wrap" />
+
+            <Border Background="#252526"
+                    BorderBrush="#3C3C3C"
+                    BorderThickness="1"
+                    CornerRadius="5"
+                    Padding="12,10">
+                <StackPanel x:Name="AssetDetailsPanel" Spacing="4" />
+            </Border>
+
+            <TextBlock Text="How should minK store the repeated asset in your document?"
+                       FontSize="12.5"
+                       FontWeight="SemiBold"
+                       Foreground="#E2E8F0"
+                       Margin="0,2,0,0" />
+        </StackPanel>
+
+        <StackPanel Grid.Row="1"
+                    Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    Spacing="8"
+                    Margin="0,14,0,0">
+            <Button Classes="toolbar-btn"
+                    Content="Inline Full Copies"
+                    Padding="11,6"
+                    Background="#2D2D30"
+                    ToolTip.Tip="Paste the full Base64 data URI at every location (increases saved file size)"
+                    Click="OnInlineFullClick" />
+            <Button Classes="toolbar-btn"
+                    Content="Extract &amp; Link File..."
+                    Padding="11,6"
+                    Background="#2D2D30"
+                    BorderBrush="#4B5563"
+                    BorderThickness="1"
+                    ToolTip.Tip="Save the decoded binary asset as an external file and link all occurrences cleanly"
+                    Click="OnExtractExternalClick" />
+            <Button Classes="accent-btn"
+                    Content="Deduplicate In-File"
+                    IsDefault="True"
+                    Padding="13,6"
+                    ToolTip.Tip="Store the Base64 blob once inside this file and reference it across all occurrences"
+                    Click="OnDeduplicateInFileClick" />
+        </StackPanel>
+    </Grid>
+</Window>

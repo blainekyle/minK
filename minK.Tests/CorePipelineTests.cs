@@ -466,17 +466,69 @@ def greet(name: str) -> str:
             b64Tab.Base64CollapsedCount = 2;
             Assert.True(vm.ActiveTabAllBase64Collapsed);
             Assert.Equal("▾ Expand Base64 (2)", vm.Base64ToggleButtonText);
+
+            // SVG (>256 chars) collapse cutoff & dynamic toolbar button labels
+            const string shortSvg = """<svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 6l6 6 6-6"/></svg>""";
+            Assert.True(shortSvg.Length <= 256);
+            Assert.Equal(0, DocumentTab.CountCollapsibleSvgEmbeds(shortSvg));
+
+            // Exact 256-char boundary must NOT collapse; 257-char (>256) MUST collapse
+            const string svgPrefix = "<svg viewBox=\"0 0 10 10\"><path d=\"";
+            const string svgSuffix = "\"/></svg>";
+            string exact256Svg = svgPrefix + new string('1', 256 - svgPrefix.Length - svgSuffix.Length) + svgSuffix;
+            Assert.Equal(256, exact256Svg.Length);
+            Assert.Equal(0, DocumentTab.CountCollapsibleSvgEmbeds(exact256Svg));
+
+            string exact257Svg = svgPrefix + new string('1', 257 - svgPrefix.Length - svgSuffix.Length) + svgSuffix;
+            Assert.Equal(257, exact257Svg.Length);
+            Assert.Equal(1, DocumentTab.CountCollapsibleSvgEmbeds(exact257Svg));
+
+            var svgOnlyTab = DocumentTab.ForNewPath(@"C:\Work\icon.html");
+            svgOnlyTab.Content = shortSvg + "\n" + exact257Svg;
+            svgOnlyTab.RefreshCollapsibleEmbedCounts();
+            Assert.Equal(1, svgOnlyTab.Base64BlobCount);
+            Assert.Equal(1, svgOnlyTab.CollapsibleSvgCount);
+            vm.Tabs.Add(svgOnlyTab);
+            vm.ActiveTab = svgOnlyTab;
+            Assert.Equal("▸ Collapse SVG (1)", vm.Base64ToggleButtonText);
+            svgOnlyTab.Base64CollapsedCount = 1;
+            Assert.Equal("▾ Expand SVG (1)", vm.Base64ToggleButtonText);
+
+            // Mixed Base64 + >256-char SVG tab shows combined B64/SVG label
+            var mixedTab = DocumentTab.ForNewPath(@"C:\Work\mixed.html");
+            mixedTab.Content = htmlWithBlobs + "\n" + exact257Svg;
+            mixedTab.RefreshCollapsibleEmbedCounts();
+            Assert.Equal(3, mixedTab.Base64BlobCount);
+            Assert.Equal(1, mixedTab.CollapsibleSvgCount);
+            vm.Tabs.Add(mixedTab);
+            vm.ActiveTab = mixedTab;
+            Assert.Equal("▸ Collapse B64/SVG (3)", vm.Base64ToggleButtonText);
+
+            // Outer >256-char <svg> wrapping an inner data:...;base64, image de-overlaps to 1 outer SVG fold
+            string nestedB64InSvg = "<svg viewBox=\"0 0 100 100\">" +
+                "<image href=\"data:image/png;base64," + new string('A', 240) + "\"/>" +
+                "</svg>";
+            Assert.Equal(1, DocumentTab.CountCollapsibleEmbeds(nestedB64InSvg, out int nestedB64, out int nestedSvg));
+            Assert.Equal(0, nestedB64);
+            Assert.Equal(1, nestedSvg);
         }
 
         [Fact]
         public void UpdateService_ComparesVersions_ParsesGitHubReleaseJson_AndExtractsSha256()
         {
-            Assert.Equal("1.2.0", UpdateService.CurrentVersion);
+            Assert.Equal("1.2.1", UpdateService.CurrentVersion);
+            Assert.False(UpdateService.IsVersionNewer("v1.2.0", "1.2.1"));
+            Assert.False(UpdateService.IsVersionNewer("v1.2.1", "1.2.1"));
+            Assert.True(UpdateService.IsVersionNewer("v1.2.1", "1.2.1-canary"));
+            Assert.True(UpdateService.IsVersionNewer("v1.2.2", "1.2.1"));
             Assert.True(UpdateService.IsVersionNewer("v1.2.1", "1.2.0"));
             Assert.True(UpdateService.IsVersionNewer("v1.3", "1.2.0"));
             Assert.False(UpdateService.IsVersionNewer("v1.2.0", "1.2.0"));
             Assert.False(UpdateService.IsVersionNewer("v1.1.2", "1.2.0"));
             Assert.False(UpdateService.IsVersionNewer("v1.2.0-rc1", "1.2.0"));
+
+            // Ensure default UpdateService constructor accepts prerelease/canary ProductInfoHeaderValue cleanly
+            _ = new UpdateService();
 
             const string releaseJson = """
             {
@@ -1127,43 +1179,46 @@ def greet(name: str) -> str:
                 vm2.ClearRecentFilesCommand.Execute(null);
                 Assert.Empty(vm2.GetRecentFileEntries());
 
-                // 4. Live GPU Hotspot + Color-Coded Flame Indicator (Gray=Cool, Yellow=Warm, Red=Hot)
+                // 4. Live GPU Hotspot + Color-Coded Rectangular Border Indicator (Gray=Cool, Yellow=Warm, Red=Hot)
                 Assert.False(vm2.HasGpuTempReading);
                 Assert.Equal("", vm2.GpuTempBadgeText);
                 Assert.Equal(ThermalHeatLevel.Cool, vm2.CurrentThermalHeatLevel);
 
-                // Cool GPU Hotspot (54.2°C Hotspot, 45.0°C Core) -> prefers Hotspot ("54°C") and renders Gray flame
+                // Cool GPU Hotspot (54.2°C Hotspot, 45.0°C Core) -> prefers Hotspot ("54°C") and renders Gray border
                 vm2.ApplyThermalSnapshot(new ThermalSnapshot(
                     true, "HWiNFO", GpuTempCelsius: 45.0, CpuTempCelsius: 42.0, GpuPowerWatts: 18.0,
                     IsOnBatteryPower: false, BatteryPercent: null, DiagnosticHint: null, GpuHotspotCelsius: 54.2));
                 Assert.True(vm2.HasGpuTempReading);
                 Assert.Equal("54°C", vm2.GpuTempBadgeText);
                 Assert.Equal(ThermalHeatLevel.Cool, vm2.CurrentThermalHeatLevel);
-                Assert.Equal("#ff8e96a4", ((Avalonia.Media.ISolidColorBrush)vm2.ThermalFlameOuterBrush).Color.ToString(), ignoreCase: true);
+                Assert.Equal("#ff8e96a4", ((Avalonia.Media.ISolidColorBrush)vm2.ThermalBadgeBorderBrush).Color.ToString(), ignoreCase: true);
                 Assert.Contains("GPU Hotspot 54.2°C", vm2.ThermalIndicatorTooltip);
 
-                // Warm GPU Hotspot (72.6°C) -> "73°C" and Yellow flame
+                // Warm GPU Hotspot (72.6°C) -> "73°C" and Yellow border
                 vm2.ApplyThermalSnapshot(new ThermalSnapshot(
                     true, "HWiNFO", GpuTempCelsius: 61.0, CpuTempCelsius: 58.0, GpuPowerWatts: 140.0,
                     IsOnBatteryPower: false, BatteryPercent: null, DiagnosticHint: null, GpuHotspotCelsius: 72.6));
                 Assert.Equal("73°C", vm2.GpuTempBadgeText);
                 Assert.Equal(ThermalHeatLevel.Warm, vm2.CurrentThermalHeatLevel);
-                Assert.Equal("#fffacc15", ((Avalonia.Media.ISolidColorBrush)vm2.ThermalFlameOuterBrush).Color.ToString(), ignoreCase: true);
+                Assert.Equal("#fffacc15", ((Avalonia.Media.ISolidColorBrush)vm2.ThermalBadgeBorderBrush).Color.ToString(), ignoreCase: true);
 
-                // Hot GPU Hotspot (86.1°C >= 83°C threshold) -> "86°C" and Red flame
+                // Hot GPU Hotspot (86.1°C >= 83°C threshold) -> "86°C" and Red border
                 vm2.ApplyThermalSnapshot(new ThermalSnapshot(
                     true, "MSI Afterburner", GpuTempCelsius: 74.0, CpuTempCelsius: 68.0, GpuPowerWatts: 220.0,
                     IsOnBatteryPower: false, BatteryPercent: null, DiagnosticHint: null, GpuHotspotCelsius: 86.1));
                 Assert.Equal("86°C", vm2.GpuTempBadgeText);
                 Assert.Equal(ThermalHeatLevel.Hot, vm2.CurrentThermalHeatLevel);
-                Assert.Equal("#ffef4444", ((Avalonia.Media.ISolidColorBrush)vm2.ThermalFlameOuterBrush).Color.ToString(), ignoreCase: true);
+                Assert.Equal("#ffef4444", ((Avalonia.Media.ISolidColorBrush)vm2.ThermalBadgeBorderBrush).Color.ToString(), ignoreCase: true);
 
-                // 5. Verify XAML vector paths for flame + GPU SVG parse cleanly
+                // 5. Verify XAML vector paths for original minK gpu.svg (without background flame) parse cleanly
                 string xaml = File.ReadAllText(Path.GetFullPath(Path.Combine(
                     AppContext.BaseDirectory, "..", "..", "..", "..", "minK", "Views", "MainWindow.axaml")));
                 Assert.Contains("HorizontalScrollBarVisibility=\"Hidden\"", xaml);
+                Assert.DoesNotContain("ThermalFlameOuterBrush", xaml);
+                Assert.Contains("Width=\"754.18\" Height=\"528.36\"", xaml);
+                Assert.Contains("519.33,230.5", xaml);
                 var pathMatches = System.Text.RegularExpressions.Regex.Matches(xaml, @"<Path\b[^>]*\bData=""([^""]+)""");
-                Assert.True(pathMatches.Count >= 16);
+                Assert.True(pathMatches.Count >= 9);
                 foreach (System.Text.RegularExpressions.Match m in pathMatches)
                 {
                     var geom = Avalonia.Media.PathGeometry.Parse(m.Groups[1].Value);
@@ -1471,6 +1526,366 @@ def greet(name: str) -> str:
                 Assert.Equal(15, presenter.ItemCount); // 12 primary + used/unused divider + separator + "More File Types"
                 Assert.Equal("python", ((Avalonia.Controls.MenuItem)backingItems[0]).Tag);
                 Assert.IsType<Avalonia.Controls.Separator>(backingItems[1]);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
+        public void Base64AssetVault_BlindsAgent_EnforcesZeroLeakFirewall_DeduplicatesSingleFile_AndServesPreviewMemory()
+        {
+            // Construct a valid 16x12 PNG header + ~2.4 KB payload so duplicate guard threshold (>= 2048 chars) engages
+            byte[] pngBytes = new byte[1900];
+            byte[] pngHeader =
+            {
+                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+                0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+                0x00, 0x00, 0x00, 0x10, // width = 16
+                0x00, 0x00, 0x00, 0x0C  // height = 12
+            };
+            Array.Copy(pngHeader, pngBytes, pngHeader.Length);
+            for (int i = pngHeader.Length; i < pngBytes.Length; i++)
+            {
+                pngBytes[i] = (byte)((i * 31) & 0xFF);
+            }
+
+            string b64 = Convert.ToBase64String(pngBytes);
+            string dataUri = $"data:image/png;base64,{b64}";
+
+            string rawHtml = $"""
+            <!DOCTYPE html>
+            <html>
+            <head></head>
+            <body>
+              <img id="heroLogo" src="{dataUri}" alt="Hero" />
+            </body>
+            </html>
+            """;
+
+            // 1. VirtualizeDocument replaces raw Base64 with https://mink.b64/asset-1-<hash8>.png
+            var vault = Base64AssetVault.VirtualizeDocument(rawHtml);
+            Assert.True(vault.HasAssets);
+            Assert.Single(vault.Entries);
+            Assert.DoesNotContain(b64[..32], vault.StubbedText);
+            Assert.Contains("https://mink.b64/asset-1-", vault.StubbedText);
+            Assert.Equal((16, 12), vault.Entries[0].IntrinsicDimensions);
+
+            string stubUrl = vault.Entries[0].StubUrl;
+
+            // 2. Simulate small-model output containing:
+            //    a) echoed system-prompt annotation inside src="..."
+            //    b) truncated scheme/hash (mink.b64/asset-1.png)
+            //    c) duplicated 3x references (1 -> 3 occurrences)
+            //    d) a hallucinated https://mink.b64/asset-99-deadbeef.png for a brand-new avatar
+            string noisyModelOutput = $"""
+            <!DOCTYPE html>
+            <html>
+            <head></head>
+            <body>
+            <!-- - `{stubUrl}` (mime: image/png, size: 1.9 KB, inline Base64 — avoid unnecessary duplication) -->
+              <img id="heroLogo" src="{stubUrl} — image/png, 1.9 KB inline Base64" alt="Hero" />
+              <img id="cardA" src="mink.b64/asset-1.png" alt="Card A" />
+              <img id="cardB" src="{stubUrl}" alt="Card B" />
+              <img id="newAvatar" src="https://mink.b64/asset-99-deadbeef.png" alt="New" />
+            </body>
+            </html>
+            """;
+
+            var dupNotices = vault.DetectDuplicatedAssets(noisyModelOutput);
+            Assert.Single(dupNotices);
+            Assert.Equal(1, dupNotices[0].BeforeCount);
+            Assert.Equal(3, dupNotices[0].AfterCount);
+
+            // 3. InlineFullCopies mode: restores all 3 occurrences + firewall neutralizes hallucinated asset-99 (zero mink.b64 leak!)
+            string restoredFull = vault.RestoreToRealDocument(noisyModelOutput, "html", DuplicateBase64ResolutionMode.InlineFullCopies);
+            Assert.DoesNotContain("mink.b64", restoredFull, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("inline Base64", restoredFull, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(restoredFull, System.Text.RegularExpressions.Regex.Escape(dataUri)).Count);
+            Assert.Contains("data:image/svg+xml,", restoredFull); // Hallucinated asset-99 converted safely
+
+            // 4. DeduplicateInFile mode (HTML): stores Base64 ONCE in <script id="mink-b64-assets"> + data-mink-asset attributes
+            string dedupHtml = vault.RestoreToRealDocument(noisyModelOutput, "html", DuplicateBase64ResolutionMode.DeduplicateInFile);
+            Assert.DoesNotContain("mink.b64", dedupHtml, StringComparison.OrdinalIgnoreCase);
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(dedupHtml, System.Text.RegularExpressions.Regex.Escape(dataUri)));
+            Assert.Contains("id=\"mink-b64-assets\"", dedupHtml);
+            Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(dedupHtml, "data-mink-asset=").Count);
+
+            // 5. DeduplicateInFile mode (Markdown): CommonMark reference definition [asset-1-...]: <data:...> rendered natively
+            string rawMd = $"# Docs\n\n![Badge]({dataUri})\n";
+            var mdVault = Base64AssetVault.VirtualizeDocument(rawMd);
+            string mdStub = mdVault.Entries[0].StubUrl;
+            string dupMdStubbed = $"# Docs\n\n![Badge A]({mdStub})\n\n![Badge B]({mdStub})\n";
+            string dedupMd = mdVault.RestoreToRealDocument(dupMdStubbed, "markdown", DuplicateBase64ResolutionMode.DeduplicateInFile);
+            Assert.DoesNotContain("mink.b64", dedupMd, StringComparison.OrdinalIgnoreCase);
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(dedupMd, System.Text.RegularExpressions.Regex.Escape(dataUri)));
+
+            string renderedMdHtml = MarkdownPreviewRenderer.RenderToHtml(dedupMd);
+            Assert.Contains("https://mink.b64/p-", renderedMdHtml);
+            Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(renderedMdHtml, "<img ").Count);
+
+            // 6. Preview asset registry & HtmlSourceLocator Inspect-in-Editor resolution
+            string previewHtml = Base64AssetVault.VirtualizeForPreviewHtml(rawHtml + "\n<pre><code>" + dataUri + "</code></pre>");
+            var previewUrlMatch = System.Text.RegularExpressions.Regex.Match(previewHtml, @"https://mink\.b64/p-[^\s""']+");
+            Assert.True(previewUrlMatch.Success);
+            Assert.True(Base64PreviewAssetRegistry.TryResolve(previewUrlMatch.Value, out var served));
+            Assert.Equal("image/png", served.MimeType);
+            Assert.Equal(pngBytes, served.Bytes);
+            // Code sample inside <pre><code> remained literal (not virtualized)
+            Assert.Contains("<pre><code>" + dataUri, previewHtml);
+
+            var inspectTarget = new HtmlSourceLocator.InspectTarget
+            {
+                TagName = "img",
+                Attributes = { ["src"] = previewUrlMatch.Value }
+            };
+            var loc = HtmlSourceLocator.FindBestMatch(rawHtml, inspectTarget);
+            Assert.NotNull(loc);
+            Assert.Equal(5, loc.Value.Line);
+        }
+
+        [Fact]
+        public async Task StarterRainbowSplatterWorkspace_PromptsOnlyOnHtmlClose_AndHonorsLastTabCloseBranches()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"mink-startup-close-test-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var settingsSvc = new SettingsService(Path.Combine(tempDir, "settings.json"));
+                var vm = new MainViewModel(settingsSvc);
+
+                // 1. Default startup loads 3-tab Rainbow Splatter workspace: index.html (Tab 0), style.css (Tab 1), script.js (Tab 2)
+                Assert.Equal(3, vm.Tabs.Count);
+                Assert.Equal("index.html", vm.Tabs[0].Title);
+                Assert.Equal("style.css", vm.Tabs[1].Title);
+                Assert.Equal("script.js", vm.Tabs[2].Title);
+                Assert.True(vm.Tabs[0].IsStarterDemoHtml);
+                Assert.False(vm.Tabs[1].IsStarterDemoHtml);
+                Assert.False(vm.Tabs[2].IsStarterDemoHtml);
+                Assert.Same(vm.Tabs[0], vm.ActiveTab);
+
+                int startupModalCalls = 0;
+                var lastTabPrompts = new List<(bool IsDirty, string FileName)>();
+                int shutdownCalls = 0;
+
+                vm.PromptStartupChoiceOnDemoCloseDialog = _ =>
+                {
+                    startupModalCalls++;
+                    return Task.FromResult<mink.Views.StartupDocumentChoiceResult?>(
+                        new mink.Views.StartupDocumentChoiceResult("blank_type", "python", ""));
+                };
+                vm.ConfirmDirtyTabCloseDialog = _ => Task.FromResult(mink.Views.TabCloseUserDecision.ProceedWithoutSaving);
+                vm.ConfirmLastTabCloseAppDialog = (isDirty, name) =>
+                {
+                    lastTabPrompts.Add((isDirty, name));
+                    return Task.FromResult(mink.Views.TabCloseUserDecision.ProceedWithoutSaving);
+                };
+                vm.RequestGracefulShutdown = () => shutdownCalls++;
+
+                // 2. Closing companion script.js or style.css does NOT trigger the startup choice modal
+                await vm.CloseTabInteractiveAsync(vm.Tabs[2]); // close script.js
+                Assert.Equal(0, startupModalCalls);
+                Assert.Equal(2, vm.Tabs.Count);
+
+                // 3. Closing demo index.html DOES trigger the startup choice modal and persists preference
+                await vm.CloseTabInteractiveAsync(vm.Tabs[0]); // close index.html
+                Assert.Equal(1, startupModalCalls);
+                Assert.Single(vm.Tabs);
+                Assert.Equal("style.css", vm.Tabs[0].Title);
+                Assert.True(vm.Settings.HasConfiguredStartupDocument);
+                Assert.Equal("blank_type", vm.Settings.StartupDocumentMode);
+                Assert.Equal("python", vm.Settings.StartupBlankTypeKey);
+
+                // 4. Procedural closure of all tabs (without user exiting minK) loads configured blank Python tab
+                vm.CloseAllTabsProcedurally();
+                Assert.Single(vm.Tabs);
+                Assert.EndsWith(".py", vm.Tabs[0].Title);
+                Assert.Equal(0, shutdownCalls);
+
+                // 5. Clicking close on the ONLY open tab (clean) prompts "Close minK?" (isDirty = false)
+                vm.ConfirmLastTabCloseAppDialog = (isDirty, name) =>
+                {
+                    lastTabPrompts.Add((isDirty, name));
+                    return Task.FromResult(mink.Views.TabCloseUserDecision.Cancel); // Cancel keeps tab open
+                };
+                await vm.CloseTabInteractiveAsync(vm.Tabs[0]);
+                Assert.Single(lastTabPrompts);
+                Assert.False(lastTabPrompts[0].IsDirty);
+                Assert.Equal(0, shutdownCalls);
+                Assert.Single(vm.Tabs);
+
+                // 6. Modifying the only open tab and closing branches to "Save changes to [filename] and close minK?" (isDirty = true)
+                string savedPath = Path.Combine(tempDir, "saved_exit.py");
+                vm.PickSaveFileDialog = _ => Task.FromResult<string?>(savedPath);
+                vm.Tabs[0].Content = "print('unsaved work')";
+                Assert.True(vm.Tabs[0].IsDirty);
+
+                vm.ConfirmLastTabCloseAppDialog = (isDirty, name) =>
+                {
+                    lastTabPrompts.Add((isDirty, name));
+                    return Task.FromResult(mink.Views.TabCloseUserDecision.SaveAndProceed);
+                };
+                await vm.CloseTabInteractiveAsync(vm.Tabs[0]);
+                Assert.Equal(2, lastTabPrompts.Count);
+                Assert.True(lastTabPrompts[1].IsDirty);
+                Assert.True(File.Exists(savedPath));
+                Assert.Equal("print('unsaved work')", File.ReadAllText(savedPath));
+                Assert.Equal(1, shutdownCalls);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
+        public async Task ClosedLinkedDocuments_ContinueRenderingFromDiskUnlessDeleted_AndOpenViaEditorLinks()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "mink-linked-docs-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+
+            try
+            {
+                // --- Part A: Starter Demo Workspace (closing style.css & script.js keeps preview intact from staged disk unless deleted) ---
+                string stagedDemoDir = Path.Combine(tempDir, "StarterDemo");
+                Assert.NotNull(StarterDemoCatalog.EnsureStagedFilesOnDisk(stagedDemoDir));
+
+                var isolatedSettings = new SettingsService(Path.Combine(tempDir, "settings.json"));
+                var demoVm = new MainViewModel(isolatedSettings);
+                try
+                {
+                    // Point starter tabs at our isolated temp StarterDemo folder so test deletion doesn't touch real LocalAppData
+                    foreach (var t in demoVm.Tabs)
+                    {
+                        t.CompanionBaseDirectory = stagedDemoDir;
+                    }
+
+                    var demoPreview = new RecordingWebSurface();
+                    demoVm.AttachDockedPreviewSurface(demoPreview);
+
+                    Assert.Equal(3, demoVm.Tabs.Count);
+                    await demoVm.CloseTabInteractiveAsync(demoVm.Tabs.First(t => t.Title == "style.css"));
+                    await demoVm.CloseTabInteractiveAsync(demoVm.Tabs.First(t => t.Title == "script.js"));
+                    Assert.Single(demoVm.Tabs);
+                    Assert.Equal("index.html", demoVm.ActiveTab!.Title);
+
+                    // Even with style.css and script.js closed in the editor, preview STILL renders both from disk
+                    await demoVm.RefreshPreviewImmediateAsync();
+                    Assert.NotNull(demoPreview.LastNavigatedHtml);
+                    Assert.Contains("background-color: #000000;", demoPreview.LastNavigatedHtml);
+                    Assert.Contains("spawnMouseDropletsAt", demoPreview.LastNavigatedHtml);
+
+                    // Clicking/invoking editor link for "script.js" reopens script.js in a tab without dismissing index.html
+                    bool reopenedJs = await demoVm.OpenLinkedReferenceAsync("script.js");
+                    Assert.True(reopenedJs);
+                    Assert.Equal(2, demoVm.Tabs.Count);
+                    Assert.Equal("script.js", demoVm.ActiveTab!.Title);
+
+                    // Invoking again focuses the already-open script.js tab without creating a duplicate tab
+                    demoVm.ActiveTab = demoVm.Tabs[0];
+                    Assert.True(await demoVm.OpenLinkedReferenceAsync("script.js"));
+                    Assert.Equal(2, demoVm.Tabs.Count);
+                    Assert.Equal("script.js", demoVm.ActiveTab!.Title);
+
+                    // Close script.js again, then delete style.css from disk -> style.css stops rendering while script.js still renders
+                    await demoVm.CloseTabInteractiveAsync(demoVm.ActiveTab);
+                    Assert.Single(demoVm.Tabs);
+                    File.Delete(Path.Combine(stagedDemoDir, "style.css"));
+                    await demoVm.RefreshPreviewImmediateAsync();
+
+                    Assert.DoesNotContain("background-color: #000000;", demoPreview.LastNavigatedHtml);
+                    Assert.Contains("Missing linked stylesheet", demoPreview.LastNavigatedHtml);
+                    Assert.Contains("spawnMouseDropletsAt", demoPreview.LastNavigatedHtml);
+                }
+                finally
+                {
+                    demoVm.DisposePreviewDirectoryWatcher();
+                }
+
+                // --- Part B: Disk-Backed Web Project (subfolder CSS/JS, relative CSS url(...) rewrite, open/close override, missing-file create prompt) ---
+                string projDir = Path.Combine(tempDir, "WebProject");
+                Directory.CreateDirectory(Path.Combine(projDir, "css"));
+                Directory.CreateDirectory(Path.Combine(projDir, "js"));
+
+                string htmlFile = Path.Combine(projDir, "index.html");
+                string cssFile = Path.Combine(projDir, "css", "theme.css");
+                string jsFile = Path.Combine(projDir, "js", "app.mjs");
+
+                File.WriteAllText(htmlFile, """
+                <!DOCTYPE html>
+                <html lang="en">
+                <head lang="en">
+                  <link rel="stylesheet" href="./css/theme.css?v=1" />
+                </head>
+                <body>
+                  <script type="module" src="js/app.mjs"></script>
+                </body>
+                </html>
+                """);
+                File.WriteAllText(cssFile, "body { color: #22c55e; background-image: url('../img/hero.png'); }");
+                File.WriteAllText(jsFile, "export const greeting = 'disk-module-ok';");
+
+                var projVm = new MainViewModel(isolatedSettings);
+                try
+                {
+                    var projPreview = new RecordingWebSurface();
+                    projVm.AttachDockedPreviewSurface(projPreview);
+
+                    projVm.OpenFileFromPath(htmlFile);
+                    await projVm.RefreshPreviewImmediateAsync();
+
+                    // Unopened subfolder CSS & ES module JS render from disk, and '../img/hero.png' rewrites cleanly to 'img/hero.png'
+                    Assert.Contains("color: #22c55e;", projPreview.LastNavigatedHtml);
+                    Assert.Contains("url('img/hero.png')", projPreview.LastNavigatedHtml);
+                    Assert.Contains("<script type=\"module\">", projPreview.LastNavigatedHtml);
+                    Assert.Contains("export const greeting = 'disk-module-ok';", projPreview.LastNavigatedHtml);
+
+                    // Opening css/theme.css via editor hyperlink and making unsaved edits overrides disk in Live Preview
+                    Assert.True(await projVm.OpenLinkedReferenceAsync("./css/theme.css?v=1"));
+                    Assert.Equal("theme.css", projVm.ActiveTab!.Title);
+                    projVm.ActiveTab.Content = "body { color: #f97316; }";
+                    await projVm.RefreshPreviewImmediateAsync();
+                    Assert.Contains("color: #f97316;", projPreview.LastNavigatedHtml);
+
+                    // Closing css/theme.css without saving reverts Live Preview back to saved disk CSS
+                    projVm.ConfirmDirtyTabCloseDialog = _ => Task.FromResult(mink.Views.TabCloseUserDecision.ProceedWithoutSaving);
+                    await projVm.CloseTabInteractiveAsync(projVm.ActiveTab);
+                    await projVm.RefreshPreviewImmediateAsync();
+                    Assert.Contains("color: #22c55e;", projPreview.LastNavigatedHtml);
+                    Assert.DoesNotContain("color: #f97316;", projPreview.LastNavigatedHtml);
+
+                    // Deleting js/app.mjs from disk immediately removes its effect on preview refresh
+                    File.Delete(jsFile);
+                    await projVm.RefreshPreviewImmediateAsync();
+                    Assert.DoesNotContain("disk-module-ok", projPreview.LastNavigatedHtml);
+
+                    // External URLs and binary images are rejected by navigable document link handler
+                    Assert.False(await projVm.OpenLinkedReferenceAsync("https://cdn.example.com/lib.js"));
+                    Assert.False(await projVm.OpenLinkedReferenceAsync("img/hero.png"));
+
+                    // Missing linked code file prompts to create & open when clicked
+                    string? promptedMissingRef = null;
+                    projVm.ConfirmCreateMissingLinkedFileDialog = (relRef, _) =>
+                    {
+                        promptedMissingRef = relRef;
+                        return Task.FromResult(true);
+                    };
+                    Assert.True(await projVm.OpenLinkedReferenceAsync("js/new-widget.js"));
+                    Assert.NotNull(promptedMissingRef);
+                    Assert.Equal("new-widget.js", projVm.ActiveTab!.Title);
+                    Assert.Equal(Path.Combine(projDir, "js", "new-widget.js"), projVm.ActiveTab.FilePath);
+                }
+                finally
+                {
+                    projVm.DisposePreviewDirectoryWatcher();
+                }
             }
             finally
             {

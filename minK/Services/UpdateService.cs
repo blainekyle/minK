@@ -49,7 +49,7 @@ namespace mink.Services
     /// </summary>
     public class UpdateService
     {
-        public const string CurrentVersion = "1.2.0";
+        public const string CurrentVersion = "1.2.1";
         public const string GitHubLatestApiUrl = "https://api.github.com/repos/blainekyle/minK/releases/latest";
         public const string GitHubLatestWebUrl = "https://github.com/blainekyle/minK/releases/latest";
 

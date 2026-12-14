@@ -30,14 +30,31 @@ namespace mink.Services
             @"<!--[\s\S]*?-->|</?[a-zA-Z][a-zA-Z0-9:-]*(?:\s+[^<>""']*(?:""[^""]*""|'[^']*')?)*\s*/?>",
             RegexOptions.Compiled);
 
+        private static readonly Regex LinkReferenceDefRegex = new(
+            @"^ {0,3}\[(?<id>[^\[\]\r\n]+)\]:[ \t]*(?:<(?<urlAngle>[^>\s]+)>|(?<urlPlain>[^\s""'()]+))(?:[ \t]+[""'(](?<title>[^""')\r\n]*)[""')])?[ \t]*$",
+            RegexOptions.Compiled);
+
+        [ThreadStatic]
+        private static Dictionary<string, (string Url, string? Title)>? _activeLinkRefs;
+
         public static string RenderToHtml(string markdown, bool isDarkMode = false, bool injectAssetBaseTag = false, string? documentTitle = null)
         {
             markdown ??= "";
             string normalized = markdown.Replace("\r\n", "\n").Replace('\r', '\n');
             string[] lines = normalized.Split('\n');
 
+            var linkRefs = ExtractReferenceLinkDefinitions(lines);
+            var prevRefs = _activeLinkRefs;
+            _activeLinkRefs = linkRefs;
             var bodySb = new StringBuilder(normalized.Length * 2 + 512);
-            RenderBlocks(lines, 0, lines.Length, lineOffset: 0, bodySb);
+            try
+            {
+                RenderBlocks(lines, 0, lines.Length, lineOffset: 0, bodySb);
+            }
+            finally
+            {
+                _activeLinkRefs = prevRefs;
+            }
 
             string baseTag = injectAssetBaseTag ? "\n  <base href=\"https://mink.assets/\" />" : "";
             string safeTitle = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(documentTitle) ? "Markdown Preview" : documentTitle);
@@ -240,10 +257,62 @@ namespace mink.Services
 </head>
 <body>
   <article class="md-container">
-{{bodySb}}  </article>
+{{Base64AssetVault.VirtualizeForPreviewHtml(bodySb.ToString())}}  </article>
 </body>
 </html>
 """;
+        }
+
+        private static Dictionary<string, (string Url, string? Title)> ExtractReferenceLinkDefinitions(string[] lines)
+        {
+            var refs = new Dictionary<string, (string Url, string? Title)>(StringComparer.OrdinalIgnoreCase);
+            bool inFence = false;
+            char fenceChar = '\0';
+            int fenceLen = 0;
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                if (!inFence)
+                {
+                    var fm = FenceOpenRegex.Match(line);
+                    if (fm.Success)
+                    {
+                        inFence = true;
+                        fenceChar = fm.Groups[1].Value[0];
+                        fenceLen = fm.Groups[1].Value.Length;
+                        continue;
+                    }
+
+                    var dm = LinkReferenceDefRegex.Match(line);
+                    if (dm.Success)
+                    {
+                        string id = dm.Groups["id"].Value.Trim();
+                        string rawUrl = dm.Groups["urlAngle"].Success
+                            ? dm.Groups["urlAngle"].Value.Trim()
+                            : dm.Groups["urlPlain"].Value.Trim();
+                        string? rawTitle = dm.Groups["title"].Success ? dm.Groups["title"].Value : null;
+                        if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(rawUrl))
+                        {
+                            if (!refs.ContainsKey(id))
+                            {
+                                refs[id] = (WebUtility.HtmlEncode(rawUrl), rawTitle != null ? WebUtility.HtmlEncode(rawTitle) : null);
+                            }
+                            lines[i] = ""; // Suppress definition line while keeping 1-based line numbers intact
+                        }
+                    }
+                }
+                else
+                {
+                    string trimmed = line.TrimStart();
+                    if (trimmed.Length >= fenceLen && IsClosingFence(trimmed, fenceChar, fenceLen))
+                    {
+                        inFence = false;
+                    }
+                }
+            }
+
+            return refs;
         }
 
         private static void RenderBlocks(string[] lines, int start, int end, int lineOffset, StringBuilder sb)
@@ -741,16 +810,61 @@ namespace mink.Services
 
                 int labelStart = openIdx + marker.Length;
                 int closeBracket = FindMatchingBracket(input, labelStart);
-                if (closeBracket < 0 || closeBracket + 1 >= input.Length || input[closeBracket + 1] != '(')
+                if (closeBracket < 0 || closeBracket + 1 >= input.Length)
                 {
                     sb.Append(input, pos, labelStart - pos);
                     pos = labelStart;
                     continue;
                 }
 
-                int parenStart = closeBracket + 2;
-                int closeParen = FindMatchingParen(input, parenStart);
-                if (closeParen < 0)
+                string url;
+                string? title;
+                int nextPosAfterMatch;
+                string label = input.Substring(labelStart, closeBracket - labelStart);
+
+                if (input[closeBracket + 1] == '(')
+                {
+                    int parenStart = closeBracket + 2;
+                    int closeParen = FindMatchingParen(input, parenStart);
+                    if (closeParen < 0)
+                    {
+                        sb.Append(input, pos, labelStart - pos);
+                        pos = labelStart;
+                        continue;
+                    }
+
+                    string rawTarget = input.Substring(parenStart, closeParen - parenStart).Trim();
+                    ParseUrlAndTitle(rawTarget, out url, out title);
+                    nextPosAfterMatch = closeParen + 1;
+                }
+                else if (input[closeBracket + 1] == '[' && _activeLinkRefs != null && _activeLinkRefs.Count > 0)
+                {
+                    int refStart = closeBracket + 2;
+                    int closeRefBracket = FindMatchingBracket(input, refStart);
+                    if (closeRefBracket < 0)
+                    {
+                        sb.Append(input, pos, labelStart - pos);
+                        pos = labelStart;
+                        continue;
+                    }
+
+                    string rawRef = input.Substring(refStart, closeRefBracket - refStart).Trim();
+                    string lookupKey = string.IsNullOrEmpty(rawRef)
+                        ? StripHtmlForAlt(RestoreTokens(label, existingTokens)).Trim()
+                        : WebUtility.HtmlDecode(RestoreTokens(rawRef, existingTokens)).Trim();
+
+                    if (!_activeLinkRefs.TryGetValue(lookupKey, out var resolved))
+                    {
+                        sb.Append(input, pos, labelStart - pos);
+                        pos = labelStart;
+                        continue;
+                    }
+
+                    url = resolved.Url;
+                    title = resolved.Title;
+                    nextPosAfterMatch = closeRefBracket + 1;
+                }
+                else
                 {
                     sb.Append(input, pos, labelStart - pos);
                     pos = labelStart;
@@ -758,10 +872,6 @@ namespace mink.Services
                 }
 
                 sb.Append(input, pos, openIdx - pos);
-
-                string label = input.Substring(labelStart, closeBracket - labelStart);
-                string rawTarget = input.Substring(parenStart, closeParen - parenStart).Trim();
-                ParseUrlAndTitle(rawTarget, out string url, out string? title);
 
                 string titleAttr = string.IsNullOrEmpty(title) ? "" : $" title=\"{title}\"";
                 if (isImage)
@@ -776,7 +886,7 @@ namespace mink.Services
                     sb.Append(addToken($"<a href=\"{url}\"{titleAttr}>{formattedLabel}</a>"));
                 }
 
-                pos = closeParen + 1;
+                pos = nextPosAfterMatch;
             }
 
             return sb.ToString();

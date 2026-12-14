@@ -194,7 +194,8 @@ namespace mink.Services
             string userPrompt,
             TeamPipelineControlGate gate,
             IScopedTeamUiCallbacks ui,
-            CancellationToken ct)
+            CancellationToken ct,
+            string? extraSystemContext = null)
         {
             string baseUrl = settings.Ollama.BaseUrl;
             string modelName = settings.Ollama.ModelName;
@@ -222,7 +223,7 @@ namespace mink.Services
 
             var (planSummary, needsEdits, directAnswer, pass1Jobs) = await RunOrchestratorPlanAsync(
                 baseUrl, modelName, temp, ctxWin, keepAlive,
-                documentTitle, documentLanguage, pass1Map, userPrompt, ui, ct).ConfigureAwait(false);
+                documentTitle, documentLanguage, pass1Map, userPrompt, ui, extraSystemContext, ct).ConfigureAwait(false);
 
             if (!needsEdits || pass1Jobs.Count == 0)
             {
@@ -487,9 +488,10 @@ namespace mink.Services
             DocumentStructureMap map,
             string userPrompt,
             IScopedTeamUiCallbacks ui,
+            string? extraSystemContext,
             CancellationToken ct)
         {
-            const string systemPrompt = """
+            string systemPrompt = """
 You are the Lead Structural Orchestrator inside minK's Scoped Team Pipeline.
 You do NOT write full code yourself. Instead, you examine the procedural structural census of the active document and break the user's request into sequential jobs assigned to specific chunk IDs.
 
@@ -511,7 +513,7 @@ RULES:
 1. Assign ONLY chunk IDs that actually need changes. Do NOT assign untouched chunks.
 2. Keep jobs non-overlapping and ordered logically (e.g. markup chunks first, then head-style or script chunks).
 3. If the user is only asking a question and NOT requesting code modifications, set "needsCodeEdits": false, put your helpful answer in "directAnswer", and return "jobs": [].
-""";
+""" + (string.IsNullOrWhiteSpace(extraSystemContext) ? "" : "\n" + extraSystemContext);
 
             string prompt = $$"""
 {{map.CompactOutlineForOrchestrator}}
@@ -612,7 +614,9 @@ User Request:
             CancellationToken ct)
         {
             string rawSlice = map.ExtractSlice(chunk);
-            var (maskedSlice, b64Vault) = DocumentStructureService.MaskBase64Payloads(rawSlice);
+            var chunkVault = Base64AssetVault.VirtualizeDocument(rawSlice);
+            string maskedSlice = chunkVault.StubbedText;
+            string assetLegend = chunkVault.BuildSystemPromptLegend();
 
             string systemPrompt = $$"""
 You are `{{job.RoleName}}`, a focused specialist worker in minK's Scoped Team Pipeline.
@@ -628,10 +632,10 @@ exact lines from this chunk
 updated lines
 >>>>>>> REPLACE
 (Or, if rewriting this entire chunk is cleaner, output the complete updated chunk inside a single ```{{language}} code fence — never output parts of the document outside this chunk.)
-3. Preserve any `__MINK_B64_KEEP_*__` placeholders verbatim unless asked to delete that asset.
+3. Preserve any `https://mink.b64/...` asset URLs verbatim unless asked to remove or move that asset.
 4. At the very end of your response, add:
 NOTES_FOR_ORCHESTRATOR:
-- Any cross-chunk dependencies (e.g. new CSS classes or JS IDs another chunk worker should update), questions, or `None`.
+- Any cross-chunk dependencies (e.g. new CSS classes or JS IDs another chunk worker should update), questions, or `None`.{{assetLegend}}
 """;
 
             var promptSb = new StringBuilder();
@@ -711,8 +715,10 @@ NOTES_FOR_ORCHESTRATOR:
                     QuestionsOrConcerns: notes);
             }
 
-            string restoredChunk = DocumentStructureService.UnmaskBase64Payloads(proposedMasked, b64Vault);
-            string summaryLine = FirstLineSummary(cleanExplanation, $"Updated {chunk.Label}");
+            string restoredChunk = chunkVault.HasAssets
+                ? chunkVault.RestoreToRealDocument(proposedMasked, language)
+                : proposedMasked;
+            string summaryLine = FirstLineSummary(chunkVault.PrettifyAssistantExplanation(cleanExplanation), $"Updated {chunk.Label}");
 
             return new ScopedWorkerReport(
                 chunk.Id,

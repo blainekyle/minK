@@ -156,7 +156,7 @@ namespace mink.Chat
                     _pendingOps.Dequeue()();
                 }
 
-                _webView.Navigate("https://mink.chat/index.html?v=1.2.0");
+                _webView.Navigate("https://mink.chat/index.html?v=1.2.1");
                 SurfaceReady?.Invoke(this, EventArgs.Empty);
             }
             catch

@@ -314,7 +314,7 @@ namespace mink.Coat
             }
             catch
             {
-                ProgressDetailText.Text = "minK is not installed yet — install minK-Setup-1.2.0-win-x64.exe.";
+                ProgressDetailText.Text = "minK is not installed yet — install the minK Windows Setup package.";
             }
         }
     }

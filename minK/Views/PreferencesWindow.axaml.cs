@@ -17,6 +17,10 @@ namespace mink.Views
         private readonly bool _hasUnsavedTabs;
         private readonly Action? _onInstallerLaunchedShutdown;
         private DateTimeOffset? _manualCheckRecordedUtc;
+        private bool _startupConfigured;
+        private string _startupMode;
+        private string _startupBlankTypeKey;
+        private string _startupCustomPath;
 
         public AppSettings? ResultSettings { get; private set; }
 
@@ -47,6 +51,12 @@ namespace mink.Views
             ShowPreviewStartupCheck.IsChecked = current.ShowPreviewOnStartup;
             ShowAgentStartupCheck.IsChecked = current.ShowAgentOnStartup;
 
+            _startupConfigured = current.HasConfiguredStartupDocument;
+            _startupMode = current.StartupDocumentMode ?? "demo";
+            _startupBlankTypeKey = current.StartupBlankTypeKey ?? "markdown";
+            _startupCustomPath = current.StartupCustomFilePath ?? "";
+            UpdateStartupSummaryLabel();
+
             PipelineModeCombo.SelectedIndex = (current.AgentPipelineMode ?? "auto").ToLowerInvariant() switch
             {
                 "team" => 1,
@@ -73,6 +83,37 @@ namespace mink.Views
             SyncPeriodicControlsState();
 
             ConfirmClearChatCheck.IsChecked = current.ConfirmClearChat;
+        }
+
+        private async void OnConfigureStartupDocClick(object? sender, RoutedEventArgs e)
+        {
+            var draft = _current.Clone();
+            draft.StartupDocumentMode = _startupMode;
+            draft.StartupBlankTypeKey = _startupBlankTypeKey;
+            draft.StartupCustomFilePath = _startupCustomPath;
+
+            var dlg = new StartupChoiceWindow(draft, openedFromPreferences: true);
+            await dlg.ShowDialog<bool>(this);
+            if (dlg.Result != null)
+            {
+                _startupConfigured = true;
+                _startupMode = dlg.Result.Mode;
+                _startupBlankTypeKey = dlg.Result.BlankTypeKey;
+                _startupCustomPath = dlg.Result.CustomFilePath;
+                UpdateStartupSummaryLabel();
+            }
+        }
+
+        private void UpdateStartupSummaryLabel()
+        {
+            string label = (_startupMode ?? "demo").ToLowerInvariant() switch
+            {
+                "blank_html" => "Blank HTML Document (untitled-1.html)",
+                "blank_type" => $"Blank {NewFileTypeCatalog.ResolveByKeyOrDefault(_startupBlankTypeKey).DisplayName} ({NewFileTypeCatalog.ResolveByKeyOrDefault(_startupBlankTypeKey).DefaultExtension})",
+                "custom_file" when !string.IsNullOrWhiteSpace(_startupCustomPath) => $"Custom File: {System.IO.Path.GetFileName(_startupCustomPath)}",
+                _ => "Rainbow Splatter Demo (index.html + style.css + script.js)"
+            };
+            StartupDocSummaryText.Text = label;
         }
 
         private void OnProbeSensorsClick(object? sender, RoutedEventArgs e)
@@ -224,6 +265,10 @@ namespace mink.Views
             updated.DefaultLivePreview = defaultLive;
             updated.ShowPreviewOnStartup = ShowPreviewStartupCheck.IsChecked ?? true;
             updated.ShowAgentOnStartup = ShowAgentStartupCheck.IsChecked ?? true;
+            updated.HasConfiguredStartupDocument = _startupConfigured;
+            updated.StartupDocumentMode = _startupMode;
+            updated.StartupBlankTypeKey = _startupBlankTypeKey;
+            updated.StartupCustomFilePath = _startupCustomPath;
 
             updated.AgentPipelineMode = pipelineMode;
             updated.ThermalGuardEnabled = ThermalGuardCheck.IsChecked ?? false;

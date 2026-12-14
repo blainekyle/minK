@@ -48,12 +48,16 @@
       font-weight: 600 !important;
     }
 
-    /* Special-Colored Base64 Line-Level Gutter Caret & Inline Collapsed Ellipsis */
+    /* Special-Colored Base64 & SVG (>256c) Line-Level Gutter Caret & Inline Collapsed Ellipsis */
+    .monaco-editor .margin-view-overlays > div:has(.mink-b64-caret-expanded, .mink-b64-caret-collapsed) .cldr.codicon {
+      display: none !important;
+    }
     .monaco-editor .margin-view-overlays .cldr.mink-b64-caret-expanded,
     .monaco-editor .margin-view-overlays .cldr.mink-b64-caret-collapsed {
       cursor: pointer !important;
       z-index: 25 !important;
       opacity: 1 !important;
+      background-color: #1e1e1e;
       background-repeat: no-repeat;
       background-position: center center;
       background-size: 14px 14px;
@@ -207,10 +211,73 @@
       color: #7ee787;
       font-style: italic;
     }
+
+    /* Local Linked Document Hyperlink Underline & One-Click Hover Pill */
+    .mink-local-doc-link {
+      text-decoration: underline;
+      text-decoration-color: rgba(86, 212, 255, 0.55);
+      text-underline-offset: 3px;
+      text-decoration-thickness: 1px;
+    }
+    #editor-container.ctrl-link-active .mink-local-doc-link:hover {
+      cursor: pointer !important;
+      color: #7dd3fc !important;
+      text-decoration-color: #38bdf8 !important;
+      background-color: rgba(56, 189, 248, 0.14);
+      border-radius: 2px;
+    }
+    #link-hover-pill {
+      position: fixed;
+      display: none;
+      z-index: 9998;
+      background: #1f242d;
+      border: 1px solid #2f81f7;
+      border-radius: 5px;
+      box-shadow: 0 5px 16px rgba(0, 0, 0, 0.52);
+      padding: 3px 8px;
+      color: #e6edf3;
+      font-size: 11.5px;
+      align-items: center;
+      gap: 7px;
+      pointer-events: auto;
+    }
+    #link-hover-pill.visible {
+      display: inline-flex;
+    }
+    .link-pill-open-btn {
+      background: transparent;
+      border: none;
+      padding: 1px 2px;
+      margin: 0;
+      color: #58a6ff;
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .link-pill-open-btn:hover {
+      color: #79c0ff;
+      text-decoration: underline;
+    }
+    .link-pill-hint {
+      color: #8b949e;
+      font-size: 10.5px;
+      border-left: 1px solid #383e4a;
+      padding-left: 6px;
+    }
   </style>
 </head>
 <body>
   <div id="editor-container"></div>
+
+  <!-- One-Click Hover Hyperlink Pill for Linked Local Files -->
+  <div id="link-hover-pill">
+    <button type="button" class="link-pill-open-btn" id="btn-open-linked-doc" title="Open linked file in a minK tab">↗ Open</button>
+    <span class="link-pill-hint">Ctrl+Click • F12</span>
+  </div>
 
   <!-- Inline Hover Context Menu for Marked Agent Edits -->
   <div id="hunk-hover-menu">
@@ -248,6 +315,25 @@
       const btnAccept = document.getElementById('btn-hover-accept');
       const btnRevert = document.getElementById('btn-hover-revert');
       const btnCancelTurn = document.getElementById('btn-hover-cancel-turn');
+
+      const editorContainerEl = document.getElementById('editor-container');
+      const linkHoverPill = document.getElementById('link-hover-pill');
+      const btnOpenLinkedDoc = document.getElementById('btn-open-linked-doc');
+      let hoveredDocLink = null;
+      let isMouseInsideLinkPill = false;
+      let hideLinkPillTimer = null;
+      let minkHasLinkedFileContextKey = null;
+      let currentContextLinkedRef = null;
+      let contextLinkActionDisposable = null;
+
+      const NON_EDITABLE_BINARY_EXTS = new Set([
+        'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp', 'avif', 'tiff', 'tif',
+        'woff', 'woff2', 'ttf', 'otf', 'eot',
+        'mp3', 'wav', 'ogg', 'flac', 'aac', 'm4a',
+        'mp4', 'webm', 'mov', 'avi', 'mkv',
+        'pdf', 'zip', 'gz', 'tar', '7z', 'rar',
+        'exe', 'dll', 'pdb', 'bin', 'wasm'
+      ]);
 
       let hoveredHunk = null;
       let isMouseInsideMenu = false;
@@ -310,6 +396,322 @@
         hoveredHunk = null;
         hoverMenu.classList.remove('visible');
       }
+
+      linkHoverPill.addEventListener('mouseenter', () => {
+        isMouseInsideLinkPill = true;
+        if (hideLinkPillTimer) {
+          clearTimeout(hideLinkPillTimer);
+          hideLinkPillTimer = null;
+        }
+      });
+
+      linkHoverPill.addEventListener('mouseleave', () => {
+        isMouseInsideLinkPill = false;
+        scheduleHideLinkPill();
+      });
+
+      btnOpenLinkedDoc.addEventListener('mousedown', (ev) => {
+        ev.stopPropagation();
+      });
+
+      btnOpenLinkedDoc.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (hoveredDocLink) {
+          requestOpenLinkedReference(hoveredDocLink.rawPath);
+        }
+      });
+
+      function scheduleHideLinkPill() {
+        if (hideLinkPillTimer) clearTimeout(hideLinkPillTimer);
+        hideLinkPillTimer = setTimeout(() => {
+          if (!isMouseInsideLinkPill) {
+            hideLinkPillImmediate();
+          }
+        }, 170);
+      }
+
+      function hideLinkPillImmediate() {
+        if (hideLinkPillTimer) {
+          clearTimeout(hideLinkPillTimer);
+          hideLinkPillTimer = null;
+        }
+        hoveredDocLink = null;
+        linkHoverPill.classList.remove('visible');
+      }
+
+      function showLinkPillForRef(linkRef) {
+        if (!editor || !linkRef) return;
+        if (hideLinkPillTimer) {
+          clearTimeout(hideLinkPillTimer);
+          hideLinkPillTimer = null;
+        }
+
+        const isSame = hoveredDocLink &&
+          hoveredDocLink.lineNumber === linkRef.lineNumber &&
+          hoveredDocLink.startColumn === linkRef.startColumn &&
+          hoveredDocLink.rawPath === linkRef.rawPath &&
+          linkHoverPill.classList.contains('visible');
+
+        hoveredDocLink = linkRef;
+        btnOpenLinkedDoc.textContent = '↗ Open ' + linkRef.displayName;
+        btnOpenLinkedDoc.title = 'Open "' + linkRef.rawPath + '" in a minK tab';
+
+        if (!isSame) {
+          linkHoverPill.classList.add('visible');
+          const scPos = editor.getScrolledVisiblePosition({
+            lineNumber: linkRef.lineNumber,
+            column: linkRef.startColumn
+          });
+          const editorRect = editorContainerEl.getBoundingClientRect();
+          if (scPos) {
+            let left = Math.round(editorRect.left + scPos.left);
+            let top = Math.round(editorRect.top + scPos.top - 28);
+            if (top < 6) {
+              top = Math.round(editorRect.top + scPos.top + scPos.height + 4);
+            }
+            const maxLeft = Math.max(8, window.innerWidth - (linkHoverPill.offsetWidth || 190) - 10);
+            left = Math.max(8, Math.min(left, maxLeft));
+            linkHoverPill.style.left = left + 'px';
+            linkHoverPill.style.top = top + 'px';
+          }
+        }
+      }
+
+      function isLocalNavigableDocumentPath(rawCandidate) {
+        if (!rawCandidate || typeof rawCandidate !== 'string') return false;
+        let s = rawCandidate.trim();
+        if (!s || s.startsWith('#') || s.startsWith('//')) return false;
+        if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) return false;
+        if (s.indexOf('${') !== -1 || s.indexOf('{{') !== -1) return false;
+
+        const qIdx = s.search(/[?#]/);
+        if (qIdx !== -1) s = s.slice(0, qIdx);
+        if (!s || s.endsWith('/')) return false;
+
+        const lastSlash = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+        const baseName = lastSlash >= 0 ? s.slice(lastSlash + 1) : s;
+        if (!baseName) return false;
+
+        const dotIdx = baseName.lastIndexOf('.');
+        if (dotIdx > 0 && dotIdx < baseName.length - 1) {
+          const ext = baseName.slice(dotIdx + 1).toLowerCase();
+          if (NON_EDITABLE_BINARY_EXTS.has(ext)) return false;
+        }
+        return true;
+      }
+
+      function formatLinkDisplayName(rawPath) {
+        let s = (rawPath || '').trim();
+        const qIdx = s.search(/[?#]/);
+        if (qIdx !== -1) s = s.slice(0, qIdx);
+        if (s.startsWith('./')) s = s.slice(2);
+        return s.length > 36 ? ('…' + s.slice(-35)) : s;
+      }
+
+      function findLocalDocumentLinksInLine(lineText, lineNumber) {
+        if (!lineText || lineText.length < 4 || lineText.length > 4000) return [];
+        const rawHits = [];
+
+        function recordCandidate(valStartIdx, rawValue) {
+          if (!isLocalNavigableDocumentPath(rawValue)) return;
+          const startCol = valStartIdx + 1;
+          const endCol = valStartIdx + rawValue.length + 1;
+          for (let i = 0; i < rawHits.length; i++) {
+            const ex = rawHits[i];
+            if (startCol < ex.endColumn && endCol > ex.startColumn) return;
+          }
+          rawHits.push({
+            lineNumber: lineNumber,
+            startColumn: startCol,
+            endColumn: endCol,
+            rawPath: rawValue,
+            displayName: formatLinkDisplayName(rawValue)
+          });
+        }
+
+        // 1. HTML / XML / SVG attributes: href="...", src="...", data="...", xlink:href="..."
+        const attrRx = /\b(?:href|src|data|xlink:href)\s*=\s*(["'])([^"'\r\n]+)\1/gi;
+        let m;
+        while ((m = attrRx.exec(lineText)) !== null) {
+          const val = m[2];
+          const quotePos = m.index + m[0].lastIndexOf(m[1] + val + m[1]);
+          recordCandidate(quotePos + 1, val);
+        }
+
+        // 2. CSS @import "..." / @import url("...") and url("...")
+        const cssImportRx = /@import\s+(?:url\(\s*)?(["'])([^"'\r\n]+)\1/gi;
+        while ((m = cssImportRx.exec(lineText)) !== null) {
+          const val = m[2];
+          const quotePos = m.index + m[0].lastIndexOf(m[1] + val + m[1]);
+          recordCandidate(quotePos + 1, val);
+        }
+
+        const cssUrlRx = /\burl\(\s*(["']?)([^"')\s\r\n]+)\1\s*\)/gi;
+        while ((m = cssUrlRx.exec(lineText)) !== null) {
+          const val = m[2];
+          const innerStart = m[0].indexOf(val);
+          if (innerStart >= 0) {
+            recordCandidate(m.index + innerStart, val);
+          }
+        }
+
+        // 3. JS / TS static & dynamic imports / require / Worker
+        const jsFromRx = /\b(?:import|export)\s+(?:[^;\r\n]*?\s+from\s+)?(["'])([^"'\r\n]+)\1/g;
+        while ((m = jsFromRx.exec(lineText)) !== null) {
+          const val = m[2];
+          const quotePos = m.index + m[0].lastIndexOf(m[1] + val + m[1]);
+          recordCandidate(quotePos + 1, val);
+        }
+
+        const jsCallRx = /\b(?:import|require|Worker|SharedWorker)\s*\(\s*(["'])([^"'\r\n]+)\1\s*\)/g;
+        while ((m = jsCallRx.exec(lineText)) !== null) {
+          const val = m[2];
+          const quotePos = m.index + m[0].lastIndexOf(m[1] + val + m[1]);
+          recordCandidate(quotePos + 1, val);
+        }
+
+        // 4. Markdown links: [Label](path.md) or [id]: path.md
+        const mdInlineRx = /!?\[[^\]]*\]\(\s*<?([^)\s>#\r\n]+)(?:#[^)\r\n]*)?>?(?:\s+["'][^"'\r\n]*["'])?\s*\)/g;
+        while ((m = mdInlineRx.exec(lineText)) !== null) {
+          const val = m[1];
+          const parenPos = m[0].indexOf('(');
+          const relIdx = m[0].indexOf(val, parenPos >= 0 ? parenPos : 0);
+          if (relIdx >= 0) {
+            recordCandidate(m.index + relIdx, val);
+          }
+        }
+
+        const mdRefDefRx = /^\s*\[[^\]]+\]:\s*<?([^\s>#\r\n]+)>?/;
+        if ((m = mdRefDefRx.exec(lineText)) !== null) {
+          const val = m[1];
+          const colonPos = m[0].indexOf(':');
+          const relIdx = m[0].indexOf(val, colonPos >= 0 ? colonPos : 0);
+          if (relIdx >= 0) {
+            recordCandidate(m.index + relIdx, val);
+          }
+        }
+
+        return rawHits;
+      }
+
+      function findExactLinkAtPosition(model, position) {
+        if (!model || !position) return null;
+        const lineNum = position.lineNumber;
+        if (lineNum < 1 || lineNum > model.getLineCount()) return null;
+        const links = findLocalDocumentLinksInLine(model.getLineContent(lineNum), lineNum);
+        for (let i = 0; i < links.length; i++) {
+          const lk = links[i];
+          if (position.column >= lk.startColumn && position.column <= lk.endColumn) {
+            return lk;
+          }
+        }
+        return null;
+      }
+
+      function findContextLinkForLineOrPosition(model, position) {
+        if (!model || !position) return null;
+        const lineNum = position.lineNumber;
+        if (lineNum < 1 || lineNum > model.getLineCount()) return null;
+        const links = findLocalDocumentLinksInLine(model.getLineContent(lineNum), lineNum);
+        if (links.length === 0) return null;
+        for (let i = 0; i < links.length; i++) {
+          const lk = links[i];
+          if (position.column >= lk.startColumn - 1 && position.column <= lk.endColumn + 1) {
+            return lk;
+          }
+        }
+        // If right-clicking anywhere else on a line that calls a single linked document (e.g. <link rel="stylesheet" href="style.css" />), resolve it!
+        if (links.length === 1) {
+          return links[0];
+        }
+        return null;
+      }
+
+      function requestOpenLinkedReference(rawPath) {
+        if (!activeTabId || !rawPath) return;
+        hideLinkPillImmediate();
+        postToHost({
+          type: 'openLinkedReference',
+          tabId: activeTabId,
+          reference: rawPath
+        });
+      }
+
+      function updateContextLinkedFileForPosition(model, position) {
+        if (!editor || !minkHasLinkedFileContextKey) return;
+        const found = findContextLinkForLineOrPosition(model, position);
+        if (!found) {
+          currentContextLinkedRef = null;
+          minkHasLinkedFileContextKey.set(false);
+          return;
+        }
+
+        const prevDisplay = currentContextLinkedRef ? currentContextLinkedRef.displayName : null;
+        currentContextLinkedRef = found;
+        if (!contextLinkActionDisposable || prevDisplay !== found.displayName) {
+          if (contextLinkActionDisposable) {
+            contextLinkActionDisposable.dispose();
+            contextLinkActionDisposable = null;
+          }
+          contextLinkActionDisposable = editor.addAction({
+            id: 'mink.openLinkedDocumentContext',
+            label: 'Open Linked File: ' + found.displayName,
+            precondition: 'minkHasLinkedFileAtContext',
+            keybindings: [monaco.KeyCode.F12],
+            contextMenuGroupId: 'navigation',
+            contextMenuOrder: 0,
+            run: function () {
+              if (currentContextLinkedRef) {
+                requestOpenLinkedReference(currentContextLinkedRef.rawPath);
+              }
+            }
+          });
+        }
+        minkHasLinkedFileContextKey.set(true);
+      }
+
+      function refreshLocalLinkDecorations(state) {
+        if (!state || !state.model) return;
+        const model = state.model;
+        const lineCount = model.getLineCount();
+        const decs = [];
+        if (lineCount <= 6000) {
+          for (let ln = 1; ln <= lineCount; ln++) {
+            const links = findLocalDocumentLinksInLine(model.getLineContent(ln), ln);
+            for (let k = 0; k < links.length; k++) {
+              const lk = links[k];
+              decs.push({
+                range: new monaco.Range(lk.lineNumber, lk.startColumn, lk.lineNumber, lk.endColumn),
+                options: {
+                  inlineClassName: 'mink-local-doc-link',
+                  stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
+                }
+              });
+            }
+          }
+        }
+        state.linkDecorationIds = model.deltaDecorations(state.linkDecorationIds || [], decs);
+      }
+
+      window.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Control' || ev.key === 'Meta' || ev.key === 'Alt') {
+          editorContainerEl.classList.add('ctrl-link-active');
+        } else if (ev.key === 'Escape') {
+          hideLinkPillImmediate();
+        }
+      });
+
+      window.addEventListener('keyup', (ev) => {
+        if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+          editorContainerEl.classList.remove('ctrl-link-active');
+        }
+      });
+
+      window.addEventListener('blur', () => {
+        editorContainerEl.classList.remove('ctrl-link-active');
+        hideLinkPillImmediate();
+      });
 
       function showHoverMenuForHunk(hunk, hunkIndex, totalPending, clientX, clientY) {
         if (hideMenuTimer) {
@@ -438,6 +840,44 @@
           padding: { top: 8, bottom: 8 }
         });
 
+        minkHasLinkedFileContextKey = editor.createContextKey('minkHasLinkedFileAtContext', false);
+
+        if (monaco.languages && monaco.languages.registerLinkProvider) {
+          monaco.languages.registerLinkProvider('*', {
+            provideLinks: function (model) {
+              const links = [];
+              const maxLines = Math.min(model.getLineCount(), 6000);
+              for (let ln = 1; ln <= maxLines; ln++) {
+                const hits = findLocalDocumentLinksInLine(model.getLineContent(ln), ln);
+                for (let k = 0; k < hits.length; k++) {
+                  const h = hits[k];
+                  links.push({
+                    range: new monaco.Range(h.lineNumber, h.startColumn, h.lineNumber, h.endColumn),
+                    url: monaco.Uri.parse('mink-open://local?ref=' + encodeURIComponent(h.rawPath)),
+                    tooltip: 'Open "' + h.displayName + '" in minK (Ctrl+Click or F12)'
+                  });
+                }
+              }
+              return { links: links };
+            }
+          });
+        }
+
+        if (monaco.editor && monaco.editor.registerLinkOpener) {
+          monaco.editor.registerLinkOpener({
+            open: function (resource) {
+              if (resource && resource.scheme === 'mink-open') {
+                const m = /(?:^|&)ref=([^&]*)/.exec(resource.query || '');
+                if (m && m[1]) {
+                  requestOpenLinkedReference(decodeURIComponent(m[1]));
+                  return true;
+                }
+              }
+              return false;
+            }
+          });
+        }
+
         editor.onDidChangeModelContent((e) => {
           const model = editor.getModel();
           if (!model || !activeTabId) return;
@@ -460,6 +900,12 @@
           if (!activeTabId || !e.target) return;
           const state = tabs.get(activeTabId);
           if (!state) return;
+
+          if (e.event && e.event.rightButton) {
+            hideLinkPillImmediate();
+            const ctxPos = e.target.position || editor.getPosition();
+            updateContextLinkedFileForPosition(state.model, ctxPos);
+          }
 
           if (e.target.type === monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS && e.target.position) {
             const el = e.target.element;
@@ -485,12 +931,27 @@
               if (e.event && e.event.preventDefault) e.event.preventDefault();
               if (e.event && e.event.stopPropagation) e.event.stopPropagation();
               expandFoldedBlobAtPosition(state, activeTabId, e.target.position);
+              return;
+            }
+
+            if (e.event && e.event.leftButton && (e.event.ctrlKey || e.event.metaKey || e.event.altKey)) {
+              const hitLink = findExactLinkAtPosition(state.model, e.target.position);
+              if (hitLink) {
+                if (e.event.preventDefault) e.event.preventDefault();
+                if (e.event.stopPropagation) e.event.stopPropagation();
+                requestOpenLinkedReference(hitLink.rawPath);
+                return;
+              }
             }
           }
         });
 
         editor.onDidChangeCursorPosition((e) => {
           if (!activeTabId) return;
+          const state = tabs.get(activeTabId);
+          if (state && state.model) {
+            updateContextLinkedFileForPosition(state.model, e.position);
+          }
           postToHost({
             type: 'cursorChanged',
             tabId: activeTabId,
@@ -502,12 +963,14 @@
         editor.onMouseMove((e) => {
           if (!activeTabId || !e.target || !e.target.position) {
             if (!isMouseInsideMenu) scheduleHideHoverMenu();
+            if (!isMouseInsideLinkPill) scheduleHideLinkPill();
             return;
           }
 
           const lineNumber = e.target.position.lineNumber;
           const found = findHunkAtLine(activeTabId, lineNumber);
           if (found) {
+            hideLinkPillImmediate();
             showHoverMenuForHunk(
               found.hunk,
               found.index,
@@ -515,13 +978,27 @@
               e.event.posx,
               e.event.posy
             );
+            return;
           } else if (!isMouseInsideMenu) {
             scheduleHideHoverMenu();
+          }
+
+          const state = tabs.get(activeTabId);
+          if (state && state.model && e.target.type === monaco.editor.MouseTargetType.CONTENT_TEXT) {
+            const hitLink = findExactLinkAtPosition(state.model, e.target.position);
+            if (hitLink) {
+              showLinkPillForRef(hitLink);
+              return;
+            }
+          }
+          if (!isMouseInsideLinkPill) {
+            scheduleHideLinkPill();
           }
         });
 
         editor.onDidScrollChange(() => {
           hideHoverMenuImmediate();
+          hideLinkPillImmediate();
         });
 
         editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
@@ -535,6 +1012,9 @@
         });
         editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyN, () => {
           postToHost({ type: 'shortcut', action: 'newFile' });
+        });
+        editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyW, () => {
+          postToHost({ type: 'shortcut', action: 'closeActiveTab' });
         });
         editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyB, () => {
           postToHost({ type: 'shortcut', action: 'toggleExplorer' });
@@ -596,6 +1076,7 @@
       }
 
       let nextFoldBlobId = 1;
+      const SVG_COLLAPSE_MIN_CHARS = 257; // Strictly more than 256 characters (> 256)
 
       function isBase64PayloadChar(chCode) {
         return (chCode >= 65 && chCode <= 90) ||
@@ -605,90 +1086,357 @@
                chCode === 45 || chCode === 95;
       }
 
-      function findExpandedBase64BlobsInText(text) {
-        if (!text || text.toLowerCase().indexOf('base64,') === -1) {
+      function isSvgTagBoundaryChar(ch) {
+        return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '>' || ch === '/';
+      }
+
+      function matchAsciiCaseInsensitive(text, index, lowerNeedle) {
+        if (index < 0 || index + lowerNeedle.length > text.length) return false;
+        for (let k = 0; k < lowerNeedle.length; k++) {
+          let c = text.charCodeAt(index + k);
+          if (c >= 65 && c <= 90) c += 32;
+          if (c !== lowerNeedle.charCodeAt(k)) return false;
+        }
+        return true;
+      }
+
+      function findTagCloseGtRespectingQuotes(text, startAfterTagName) {
+        let quote = 0;
+        for (let p = startAfterTagName; p < text.length; p++) {
+          const ch = text.charCodeAt(p);
+          if (quote !== 0) {
+            if (ch === quote) quote = 0;
+          } else if (ch === 34 || ch === 39) {
+            quote = ch;
+          } else if (ch === 62) {
+            return p;
+          }
+        }
+        return -1;
+      }
+
+      function findSafeSelfClosingSvgCutOffset(text, tagStart, slashPos) {
+        let quote = 0;
+        let fallbackBoundary = -1;
+        for (let p = tagStart + 4; p < slashPos; p++) {
+          const ch = text.charCodeAt(p);
+          if (quote !== 0) {
+            if (ch === quote) {
+              quote = 0;
+              if (p + 1 - tagStart >= 48) return p + 1;
+              fallbackBoundary = p + 1;
+            }
+          } else if (ch === 34 || ch === 39) {
+            quote = ch;
+          } else if (ch === 32 || ch === 9 || ch === 13 || ch === 10) {
+            if (p - tagStart >= 48) return p;
+            fallbackBoundary = p;
+          }
+        }
+        return fallbackBoundary > tagStart + 4 ? fallbackBoundary : Math.min(tagStart + 48, slashPos);
+      }
+
+      function findExpandedSvgEmbedsInText(text) {
+        if (!text || text.length < SVG_COLLAPSE_MIN_CHARS || !/svg/i.test(text)) {
           return [];
         }
 
         const results = [];
-        const headerRx = /data:(?:[a-zA-Z0-9.+\-\/]+(?:\s*;\s*[a-zA-Z0-9\-=+.]+)*)?\s*;\s*base64,/gi;
-        let m;
+        let i = 0;
 
-        while ((m = headerRx.exec(text)) !== null) {
-          const declStart = m.index;
-          const payloadStart = declStart + m[0].length;
+        while (i < text.length) {
+          if (text.charCodeAt(i) === 60 && text.startsWith('<!--', i)) {
+            const commentEnd = text.indexOf('-->', i + 4);
+            if (commentEnd === -1) break;
+            i = commentEnd + 3;
+            continue;
+          }
+
+          if (text.charCodeAt(i) === 60 &&
+              matchAsciiCaseInsensitive(text, i, '<svg') &&
+              i + 4 < text.length &&
+              isSvgTagBoundaryChar(text[i + 4])) {
+            const gtIdx = findTagCloseGtRespectingQuotes(text, i + 4);
+            if (gtIdx === -1) break;
+            const openTagEnd = gtIdx + 1;
+
+            let prevNonWs = gtIdx - 1;
+            while (prevNonWs > i + 3 && (text.charCodeAt(prevNonWs) === 32 || text.charCodeAt(prevNonWs) === 9)) {
+              prevNonWs--;
+            }
+
+            if (text.charCodeAt(prevNonWs) === 47) {
+              const totalLen = openTagEnd - i;
+              if (totalLen >= SVG_COLLAPSE_MIN_CHARS) {
+                const cutOffset = findSafeSelfClosingSvgCutOffset(text, i, prevNonWs);
+                const slice = text.slice(cutOffset, prevNonWs);
+                if ((prevNonWs - cutOffset) >= 5 && slice !== '\u2026') {
+                  results.push({
+                    kind: 'svg',
+                    declStart: i,
+                    tailStart: cutOffset,
+                    tailEnd: prevNonWs,
+                    fullEnd: openTagEnd,
+                    totalChars: totalLen
+                  });
+                }
+              }
+              i = openTagEnd;
+              continue;
+            }
+
+            let depth = 1;
+            let scan = openTagEnd;
+            let closeTagStart = -1;
+            let closeTagEnd = -1;
+
+            while (scan < text.length && depth > 0) {
+              if (text.charCodeAt(scan) === 60) {
+                if (text.startsWith('<!--', scan)) {
+                  const cEnd = text.indexOf('-->', scan + 4);
+                  if (cEnd === -1) {
+                    scan = text.length;
+                    break;
+                  }
+                  scan = cEnd + 3;
+                  continue;
+                }
+
+                if (matchAsciiCaseInsensitive(text, scan, '</svg')) {
+                  let p = scan + 5;
+                  while (p < text.length &&
+                         (text.charCodeAt(p) === 32 || text.charCodeAt(p) === 9 ||
+                          text.charCodeAt(p) === 13 || text.charCodeAt(p) === 10)) {
+                    p++;
+                  }
+                  if (p < text.length && text.charCodeAt(p) === 62) {
+                    depth--;
+                    if (depth === 0) {
+                      closeTagStart = scan;
+                      closeTagEnd = p + 1;
+                      break;
+                    }
+                    scan = p + 1;
+                    continue;
+                  }
+                } else if (matchAsciiCaseInsensitive(text, scan, '<svg') &&
+                           scan + 4 < text.length &&
+                           isSvgTagBoundaryChar(text[scan + 4])) {
+                  const innerGt = findTagCloseGtRespectingQuotes(text, scan + 4);
+                  if (innerGt === -1) {
+                    scan = text.length;
+                    break;
+                  }
+                  let innerPrev = innerGt - 1;
+                  while (innerPrev > scan + 3 && (text.charCodeAt(innerPrev) === 32 || text.charCodeAt(innerPrev) === 9)) {
+                    innerPrev--;
+                  }
+                  if (text.charCodeAt(innerPrev) !== 47) {
+                    depth++;
+                  }
+                  scan = innerGt + 1;
+                  continue;
+                }
+              }
+              scan++;
+            }
+
+            if (depth === 0 && closeTagStart >= openTagEnd) {
+              const totalLen = closeTagEnd - i;
+              const innerSlice = text.slice(openTagEnd, closeTagStart);
+              if (totalLen >= SVG_COLLAPSE_MIN_CHARS &&
+                  (closeTagStart - openTagEnd) >= 5 &&
+                  innerSlice !== '\u2026') {
+                results.push({
+                  kind: 'svg',
+                  declStart: i,
+                  tailStart: openTagEnd,
+                  tailEnd: closeTagStart,
+                  fullEnd: closeTagEnd,
+                  totalChars: totalLen
+                });
+              }
+              i = closeTagEnd;
+              continue;
+            }
+
+            i = openTagEnd;
+            continue;
+          }
+
+          i++;
+        }
+
+        // Also match non-base64 data:image/svg+xml,... URIs strictly longer than 256 characters
+        const svgUriRx = /data:image\/svg\+xml(?:\s*;[a-zA-Z0-9\-=+.]+)*\s*,/gi;
+        let sm;
+        while ((sm = svgUriRx.exec(text)) !== null) {
+          if (/;\s*base64\s*,$/i.test(sm[0])) continue;
+          const declStart = sm.index;
+          const payloadStart = declStart + sm[0].length;
           let bIdx = declStart - 1;
           while (bIdx >= 0 && (text.charCodeAt(bIdx) === 32 || text.charCodeAt(bIdx) === 9)) {
             bIdx--;
           }
           const charBefore = bIdx >= 0 ? text[bIdx] : '';
-          const allowMultiline = (charBefore === '"' || charBefore === "'" || charBefore === '`' || charBefore === '(');
-          const expectedClose = charBefore === '(' ? ')' : charBefore;
-
           let p = payloadStart;
-          let b64Count = 0;
-          let fourthCharEnd = -1;
-
-          while (p < text.length) {
-            const code = text.charCodeAt(p);
-            if (isBase64PayloadChar(code)) {
-              b64Count++;
+          if (charBefore === '"' || charBefore === "'" || charBefore === '`') {
+            while (p < text.length && text[p] !== charBefore) {
+              if (text.charCodeAt(p) === 92 && p + 1 < text.length) {
+                p += 2;
+                continue;
+              }
+              if ((charBefore === '"' || charBefore === "'") &&
+                  (text.charCodeAt(p) === 13 || text.charCodeAt(p) === 10)) {
+                break;
+              }
               p++;
-              if (b64Count === 4) {
-                fourthCharEnd = p;
-              }
-              continue;
             }
-
-            // Check wrapped multiline base64 inside quotes/parens (including optional newline/indent right after ;base64,)
-            if (allowMultiline &&
-                (code === 13 || code === 10 || (p === payloadStart && (code === 32 || code === 9))) &&
-                (p === payloadStart || text.charCodeAt(p - 1) !== 61)) {
-              let look = p;
-              while (look < text.length) {
-                const lc = text.charCodeAt(look);
-                if (lc === 13 || lc === 10 || lc === 32 || lc === 9) look++;
-                else break;
-              }
-              let lineEnd = look;
-              while (lineEnd < text.length && isBase64PayloadChar(text.charCodeAt(lineEnd))) {
-                lineEnd++;
-              }
-              if (lineEnd > look) {
-                let afterChunk = lineEnd;
-                while (afterChunk < text.length && (text.charCodeAt(afterChunk) === 32 || text.charCodeAt(afterChunk) === 9)) {
-                  afterChunk++;
-                }
-                const nextChar = afterChunk < text.length ? text[afterChunk] : '';
-                if (nextChar === '\r' || nextChar === '\n' || nextChar === expectedClose || nextChar === '') {
-                  for (let k = look; k < lineEnd; k++) {
-                    b64Count++;
-                    if (b64Count === 4) {
-                      fourthCharEnd = k + 1;
-                    }
-                  }
-                  p = lineEnd;
-                  continue;
-                }
-              }
+          } else if (charBefore === '(') {
+            while (p < text.length && text[p] !== ')' && text.charCodeAt(p) !== 13 && text.charCodeAt(p) !== 10) {
+              p++;
             }
-
-            break;
+          } else {
+            while (p < text.length) {
+              const c = text.charCodeAt(p);
+              if (c === 32 || c === 9 || c === 13 || c === 10 || c === 34 || c === 39 || c === 41 || c === 62) break;
+              p++;
+            }
           }
 
-          if (b64Count >= 9 && fourthCharEnd > 0 && (p - fourthCharEnd) >= 5) {
+          const totalLen = p - declStart;
+          const fourthEnd = payloadStart + 4;
+          if (totalLen >= SVG_COLLAPSE_MIN_CHARS &&
+              fourthEnd < p &&
+              (p - fourthEnd) >= 5 &&
+              text.slice(fourthEnd, p) !== '\u2026') {
             results.push({
+              kind: 'svg',
               declStart: declStart,
-              tailStart: fourthCharEnd,
-              tailEnd: p
+              tailStart: fourthEnd,
+              tailEnd: p,
+              fullEnd: p,
+              totalChars: totalLen
             });
           }
 
-          if (p > headerRx.lastIndex) {
-            headerRx.lastIndex = p;
+          if (p > svgUriRx.lastIndex) {
+            svgUriRx.lastIndex = p;
           }
         }
 
+        return results;
+      }
+
+      function findExpandedBase64BlobsInText(text) {
+        if (!text) {
+          return [];
+        }
+
+        const candidates = [];
+
+        if (/base64,/i.test(text)) {
+          const headerRx = /data:(?:[a-zA-Z0-9.+\-\/]+(?:\s*;\s*[a-zA-Z0-9\-=+.]+)*)?\s*;\s*base64,/gi;
+          let m;
+
+          while ((m = headerRx.exec(text)) !== null) {
+            const declStart = m.index;
+            const payloadStart = declStart + m[0].length;
+            let bIdx = declStart - 1;
+            while (bIdx >= 0 && (text.charCodeAt(bIdx) === 32 || text.charCodeAt(bIdx) === 9)) {
+              bIdx--;
+            }
+            const charBefore = bIdx >= 0 ? text[bIdx] : '';
+            const allowMultiline = (charBefore === '"' || charBefore === "'" || charBefore === '`' || charBefore === '(');
+            const expectedClose = charBefore === '(' ? ')' : charBefore;
+
+            let p = payloadStart;
+            let b64Count = 0;
+            let fourthCharEnd = -1;
+
+            while (p < text.length) {
+              const code = text.charCodeAt(p);
+              if (isBase64PayloadChar(code)) {
+                b64Count++;
+                p++;
+                if (b64Count === 4) {
+                  fourthCharEnd = p;
+                }
+                continue;
+              }
+
+              // Check wrapped multiline base64 inside quotes/parens (including optional newline/indent right after ;base64,)
+              if (allowMultiline &&
+                  (code === 13 || code === 10 || (p === payloadStart && (code === 32 || code === 9))) &&
+                  (p === payloadStart || text.charCodeAt(p - 1) !== 61)) {
+                let look = p;
+                while (look < text.length) {
+                  const lc = text.charCodeAt(look);
+                  if (lc === 13 || lc === 10 || lc === 32 || lc === 9) look++;
+                  else break;
+                }
+                let lineEnd = look;
+                while (lineEnd < text.length && isBase64PayloadChar(text.charCodeAt(lineEnd))) {
+                  lineEnd++;
+                }
+                if (lineEnd > look) {
+                  let afterChunk = lineEnd;
+                  while (afterChunk < text.length && (text.charCodeAt(afterChunk) === 32 || text.charCodeAt(afterChunk) === 9)) {
+                    afterChunk++;
+                  }
+                  const nextChar = afterChunk < text.length ? text[afterChunk] : '';
+                  if (nextChar === '\r' || nextChar === '\n' || nextChar === expectedClose || nextChar === '') {
+                    for (let k = look; k < lineEnd; k++) {
+                      b64Count++;
+                      if (b64Count === 4) {
+                        fourthCharEnd = k + 1;
+                      }
+                    }
+                    p = lineEnd;
+                    continue;
+                  }
+                }
+              }
+
+              break;
+            }
+
+            if (b64Count >= 9 && fourthCharEnd > 0 && (p - fourthCharEnd) >= 5) {
+              candidates.push({
+                kind: 'base64',
+                declStart: declStart,
+                tailStart: fourthCharEnd,
+                tailEnd: p,
+                fullEnd: p,
+                totalChars: p - declStart
+              });
+            }
+
+            if (p > headerRx.lastIndex) {
+              headerRx.lastIndex = p;
+            }
+          }
+        }
+
+        const svgEmbeds = findExpandedSvgEmbedsInText(text);
+        for (let s = 0; s < svgEmbeds.length; s++) {
+          candidates.push(svgEmbeds[s]);
+        }
+
+        if (candidates.length <= 1) {
+          return candidates;
+        }
+
+        candidates.sort((a, b) => (a.declStart - b.declStart) || (b.fullEnd - a.fullEnd));
+        const results = [];
+        let lastAcceptedEnd = -1;
+        for (let c = 0; c < candidates.length; c++) {
+          const item = candidates[c];
+          if (item.declStart >= lastAcceptedEnd) {
+            results.push(item);
+            lastAcceptedEnd = item.fullEnd;
+          }
+        }
         return results;
       }
 
@@ -753,33 +1501,40 @@
         const model = state.model;
         const expandedBlobs = findExpandedBase64BlobsInText(model.getValue());
         const lineStatus = new Map();
+        let foldedSvgCount = 0;
 
         for (const blob of state.foldedBlobs.values()) {
+          if (blob.kind === 'svg') foldedSvgCount++;
           const declRange = blob.declDecId ? model.getDecorationRange(blob.declDecId) : null;
           const ellipsisRange = model.getDecorationRange(blob.ellipsisDecId);
           const targetLine = declRange ? declRange.startLineNumber : (ellipsisRange ? ellipsisRange.startLineNumber : -1);
           if (targetLine > 0) {
-            lineStatus.set(targetLine, 'collapsed');
+            lineStatus.set(targetLine, { status: 'collapsed', kind: blob.kind || 'base64' });
           }
         }
 
+        let expandedSvgCount = 0;
         for (let i = 0; i < expandedBlobs.length; i++) {
-          const pos = model.getPositionAt(expandedBlobs[i].declStart);
-          lineStatus.set(pos.lineNumber, 'expanded');
+          const eb = expandedBlobs[i];
+          if (eb.kind === 'svg') expandedSvgCount++;
+          const pos = model.getPositionAt(eb.declStart);
+          lineStatus.set(pos.lineNumber, { status: 'expanded', kind: eb.kind || 'base64' });
         }
 
         const newCaretDecs = [];
-        for (const [lineNum, status] of lineStatus.entries()) {
+        for (const [lineNum, info] of lineStatus.entries()) {
+          const isCollapsed = info.status === 'collapsed';
+          const label = info.kind === 'svg' ? 'SVG Embed' : 'Base64 Embed';
           newCaretDecs.push({
             range: new monaco.Range(lineNum, 1, lineNum, 1),
             options: {
               isWholeLine: false,
-              firstLineDecorationClassName: status === 'collapsed'
+              firstLineDecorationClassName: isCollapsed
                 ? 'mink-b64-caret-collapsed'
                 : 'mink-b64-caret-expanded',
-              linesDecorationsTooltip: status === 'collapsed'
-                ? 'Expand Base64 Embed'
-                : 'Collapse Base64 Embed',
+              linesDecorationsTooltip: isCollapsed
+                ? `Expand ${label}`
+                : `Collapse ${label}`,
               zIndex: 30,
               stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
             }
@@ -787,20 +1542,25 @@
         }
 
         state.caretDecorationIds = model.deltaDecorations(state.caretDecorationIds || [], newCaretDecs);
+        refreshLocalLinkDecorations(state);
 
         const totalCount = state.foldedBlobs.size + expandedBlobs.length;
         const collapsedCount = state.foldedBlobs.size;
+        const svgCount = foldedSvgCount + expandedSvgCount;
 
         if (forceNotify ||
             state.lastReportedB64Total !== totalCount ||
-            state.lastReportedB64Collapsed !== collapsedCount) {
+            state.lastReportedB64Collapsed !== collapsedCount ||
+            state.lastReportedSvgCount !== svgCount) {
           state.lastReportedB64Total = totalCount;
           state.lastReportedB64Collapsed = collapsedCount;
+          state.lastReportedSvgCount = svgCount;
           postToHost({
             type: 'base64StatsChanged',
             tabId: tabId,
             totalCount: totalCount,
-            collapsedCount: collapsedCount
+            collapsedCount: collapsedCount,
+            svgCount: svgCount
           });
         }
       }
@@ -827,15 +1587,44 @@
         const model = state.model;
         const text = model.getValue();
 
+        // Snapshot any already-folded inner blobs so collapsing an outer <svg> around a folded Base64 blob stays lossless
+        const existingFoldedPositions = [];
+        if (state.foldedBlobs && state.foldedBlobs.size > 0) {
+          for (const fb of state.foldedBlobs.values()) {
+            const range = model.getDecorationRange(fb.ellipsisDecId);
+            if (range && !range.isEmpty() && model.getValueInRange(range) === '\u2026') {
+              existingFoldedPositions.push({
+                blob: fb,
+                offset: model.getOffsetAt(range.getStartPosition())
+              });
+            }
+          }
+        }
+
         const sorted = blobs.slice().sort((a, b) => a.tailStart - b.tailStart);
         const edits = [];
         const pendingMeta = [];
+        const absorbedDecIds = [];
         let cumulativeDelta = 0;
 
         for (let i = 0; i < sorted.length; i++) {
           const b = sorted[i];
-          const hiddenTail = text.slice(b.tailStart, b.tailEnd);
-          if (!hiddenTail) continue;
+          const rawModelTail = text.slice(b.tailStart, b.tailEnd);
+          if (!rawModelTail) continue;
+
+          let fullHiddenTail = rawModelTail;
+          if (existingFoldedPositions.length > 0) {
+            const inner = existingFoldedPositions
+              .filter(fp => fp.offset >= b.tailStart && fp.offset < b.tailEnd)
+              .sort((x, y) => y.offset - x.offset);
+            for (let k = 0; k < inner.length; k++) {
+              const relIdx = inner[k].offset - b.tailStart;
+              fullHiddenTail = fullHiddenTail.slice(0, relIdx) + inner[k].blob.hiddenTail + fullHiddenTail.slice(relIdx + 1);
+              if (inner[k].blob.ellipsisDecId) absorbedDecIds.push(inner[k].blob.ellipsisDecId);
+              if (inner[k].blob.declDecId) absorbedDecIds.push(inner[k].blob.declDecId);
+              state.foldedBlobs.delete(inner[k].blob.id);
+            }
+          }
 
           const startPos = model.getPositionAt(b.tailStart);
           const endPos = model.getPositionAt(b.tailEnd);
@@ -847,18 +1636,25 @@
 
           const newDeclOffset = b.declStart + cumulativeDelta;
           const newEllipsisOffset = b.tailStart + cumulativeDelta;
+          const kind = b.kind || 'base64';
+          const totalChars = (b.totalChars || (b.tailEnd - b.declStart)) + (fullHiddenTail.length - rawModelTail.length);
           pendingMeta.push({
+            kind: kind,
+            totalChars: totalChars,
             newDeclOffset: newDeclOffset,
             newEllipsisOffset: newEllipsisOffset,
-            hiddenTail: hiddenTail
+            hiddenTail: fullHiddenTail
           });
-          cumulativeDelta += (1 - hiddenTail.length);
+          cumulativeDelta += (1 - rawModelTail.length);
         }
 
         if (edits.length === 0) return;
 
         suppressChangeEvent = true;
         try {
+          if (absorbedDecIds.length > 0) {
+            model.deltaDecorations(absorbedDecIds, []);
+          }
           model.applyEdits(edits);
           if (model._commandManager && typeof model._commandManager.clear === 'function') {
             model._commandManager.clear();
@@ -868,10 +1664,12 @@
           for (let i = 0; i < pendingMeta.length; i++) {
             const meta = pendingMeta[i];
             const dStart = model.getPositionAt(meta.newDeclOffset);
-            const dEnd = model.getPositionAt(Math.min(model.getValueLength(), meta.newDeclOffset + 5));
+            const dEnd = model.getPositionAt(Math.min(model.getValueLength(), meta.newDeclOffset + 4));
             const pStart = model.getPositionAt(meta.newEllipsisOffset);
             const pEnd = model.getPositionAt(meta.newEllipsisOffset + 1);
-            const approxSize = formatApproxBase64Size(meta.hiddenTail.length + 4);
+            const hoverText = meta.kind === 'svg'
+              ? `**SVG Embed Collapsed** (${meta.totalChars.toLocaleString()} chars) — Click gutter caret or \`…\` to expand`
+              : `**Base64 Embed Collapsed** (~${formatApproxBase64Size(meta.hiddenTail.length + 4)}) — Click gutter caret or \`…\` to expand`;
             decSpecs.push({
               range: new monaco.Range(dStart.lineNumber, dStart.column, dEnd.lineNumber, dEnd.column),
               options: {
@@ -882,7 +1680,7 @@
               range: new monaco.Range(pStart.lineNumber, pStart.column, pEnd.lineNumber, pEnd.column),
               options: {
                 inlineClassName: 'mink-b64-ellipsis',
-                hoverMessage: { value: `**Base64 Embed Collapsed** (~${approxSize}) — Click gutter caret or \`…\` to expand` },
+                hoverMessage: { value: hoverText },
                 stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
               }
             });
@@ -893,6 +1691,7 @@
             const id = 'b64-' + (nextFoldBlobId++);
             state.foldedBlobs.set(id, {
               id: id,
+              kind: pendingMeta[i].kind,
               declDecId: decIds[i * 2],
               ellipsisDecId: decIds[i * 2 + 1],
               hiddenTail: pendingMeta[i].hiddenTail
@@ -1131,9 +1930,11 @@
             turnSnapshots: new Map(),
             foldedBlobs: new Map(),
             caretDecorationIds: [],
+            linkDecorationIds: [],
             b64ScanTimer: null,
             lastReportedB64Total: -1,
-            lastReportedB64Collapsed: -1
+            lastReportedB64Collapsed: -1,
+            lastReportedSvgCount: -1
           };
           tabs.set(tabId, state);
         }
@@ -1143,6 +1944,7 @@
       function switchTab(tabId, content, language) {
         if (!editor) return;
         hideHoverMenuImmediate();
+        hideLinkPillImmediate();
 
         if (activeTabId && tabs.has(activeTabId) && activeTabId !== tabId) {
           const prev = tabs.get(activeTabId);
@@ -1172,6 +1974,7 @@
         }
 
         refreshBase64CaretsAndNotify(state, tabId, true);
+        updateContextLinkedFileForPosition(state.model, editor.getPosition());
         rebuildViewZonesForActiveTab(state);
 
         if (state.viewState) {

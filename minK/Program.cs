@@ -3,6 +3,7 @@ using mink.Services;
 using System;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace mink;
 
@@ -19,6 +20,7 @@ sealed class Program
 
     public static string[] ResolvedStartupPaths { get; private set; } = Array.Empty<string>();
     public static bool IsDedicatedInstance { get; private set; }
+    private static Mutex? _runningAppMutex;
 
     [STAThread]
     public static int Main(string[] args)
@@ -26,14 +28,14 @@ sealed class Program
         if (args.Any(a => a is "--version" or "-v"))
         {
             if (OperatingSystem.IsWindows()) AttachConsole(ATTACH_PARENT_PROCESS);
-            Console.WriteLine("minK 1.2.0");
+            Console.WriteLine($"minK {UpdateService.CurrentVersion}");
             return 0;
         }
 
         if (args.Any(a => a is "--help" or "-h"))
         {
             if (OperatingSystem.IsWindows()) AttachConsole(ATTACH_PARENT_PROCESS);
-            Console.WriteLine("minK 1.2.0");
+            Console.WriteLine($"minK {UpdateService.CurrentVersion}");
             Console.WriteLine();
             Console.WriteLine("Usage: mink [options] [paths...]");
             Console.WriteLine("  mink                    Launch minK (or focus running window)");
@@ -61,8 +63,21 @@ sealed class Program
             }
         }
 
-        return BuildAvaloniaApp()
-            .StartWithClassicDesktopLifetime(args);
+        if (OperatingSystem.IsWindows())
+        {
+            try { _runningAppMutex = new Mutex(initiallyOwned: false, @"Local\minK_Editor_Running_Mutex"); } catch { }
+        }
+
+        try
+        {
+            return BuildAvaloniaApp()
+                .StartWithClassicDesktopLifetime(args);
+        }
+        finally
+        {
+            _runningAppMutex?.Dispose();
+            _runningAppMutex = null;
+        }
     }
 
     public static AppBuilder BuildAvaloniaApp()

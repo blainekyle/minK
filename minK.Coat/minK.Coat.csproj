@@ -6,7 +6,7 @@
     <RootNamespace>mink.Coat</RootNamespace>
     <Product>minK COAT</Product>
     <Title>minK COAT</Title>
-    <Version>1.2.0</Version>
+    <Version>1.2.1</Version>
     <Nullable>enable</Nullable>
     <ApplicationIcon>Assets\mink-coat.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>

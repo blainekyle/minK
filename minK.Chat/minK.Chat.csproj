@@ -6,7 +6,7 @@
     <RootNamespace>mink.Chat</RootNamespace>
     <Product>minK Chat</Product>
     <Title>minK Chat</Title>
-    <Version>1.2.0</Version>
+    <Version>1.2.1</Version>
     <Nullable>enable</Nullable>
     <ApplicationIcon>Assets\mink-chat.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>

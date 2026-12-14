@@ -1,0 +1,181 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="mink.Views.StartupChoiceWindow"
+        Title="Choose Default Startup Document — minK"
+        Icon="/Assets/mink.ico"
+        Width="540"
+        Height="475"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#1E1E1E"
+        Foreground="#CCCCCC">
+
+    <Grid RowDefinitions="Auto,*,Auto" Margin="20,18,20,18">
+        <StackPanel Grid.Row="0" Spacing="5" Margin="0,0,0,12">
+            <TextBlock Text="What should future new windows open?"
+                       FontSize="16"
+                       FontWeight="SemiBold"
+                       Foreground="#F0F4F8" />
+            <TextBlock Text="Choose what minK loads by default when opening a new window (you can change this later in Preferences)."
+                       FontSize="12"
+                       Foreground="#9AA0A6"
+                       TextWrapping="Wrap" />
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="1"
+                      HorizontalScrollBarVisibility="Disabled"
+                      VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="8">
+                <!-- Option 1: Rainbow Splatter Demo -->
+                <Border Background="#252526" BorderBrush="#38383D" BorderThickness="1" CornerRadius="6" Padding="12,9">
+                    <RadioButton x:Name="OptDemoRadio"
+                                 GroupName="StartupChoiceGroup"
+                                 IsChecked="True"
+                                 IsCheckedChanged="OnOptionSelectionChanged">
+                        <StackPanel Spacing="2" Margin="4,0,0,0">
+                            <TextBlock Text="Load this Rainbow Splatter demo"
+                                       FontSize="13"
+                                       FontWeight="SemiBold"
+                                       Foreground="#F0F4F8" />
+                            <TextBlock Text="Opens index.html alongside linked style.css and script.js tabs."
+                                       FontSize="11.5"
+                                       Foreground="#94A3B8" />
+                        </StackPanel>
+                    </RadioButton>
+                </Border>
+
+                <!-- Option 2: Blank HTML -->
+                <Border Background="#252526" BorderBrush="#38383D" BorderThickness="1" CornerRadius="6" Padding="12,9">
+                    <RadioButton x:Name="OptBlankHtmlRadio"
+                                 GroupName="StartupChoiceGroup"
+                                 IsCheckedChanged="OnOptionSelectionChanged">
+                        <StackPanel Spacing="2" Margin="4,0,0,0">
+                            <TextBlock Text="Blank HTML document"
+                                       FontSize="13"
+                                       FontWeight="SemiBold"
+                                       Foreground="#F0F4F8" />
+                            <TextBlock Text="Starts with an empty untitled-1.html tab and live preview ready."
+                                       FontSize="11.5"
+                                       Foreground="#94A3B8" />
+                        </StackPanel>
+                    </RadioButton>
+                </Border>
+
+                <!-- Option 3: Blank Other File Type -->
+                <Border Background="#252526" BorderBrush="#38383D" BorderThickness="1" CornerRadius="6" Padding="12,9">
+                    <StackPanel Spacing="7">
+                        <RadioButton x:Name="OptBlankOtherRadio"
+                                     GroupName="StartupChoiceGroup"
+                                     IsCheckedChanged="OnOptionSelectionChanged">
+                            <TextBlock Text="Blank document of another file type:"
+                                       FontSize="13"
+                                       FontWeight="SemiBold"
+                                       Foreground="#F0F4F8"
+                                       Margin="4,0,0,0" />
+                        </RadioButton>
+                        <ComboBox x:Name="OtherFileTypeCombo"
+                                  Margin="28,0,4,0"
+                                  HorizontalAlignment="Stretch"
+                                  IsEnabled="False" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Option 4: Custom File (Pick Existing OR Create & Save on the Spot) -->
+                <Border Background="#252526" BorderBrush="#38383D" BorderThickness="1" CornerRadius="6" Padding="12,9">
+                    <StackPanel Spacing="8">
+                        <RadioButton x:Name="OptCustomFileRadio"
+                                     GroupName="StartupChoiceGroup"
+                                     IsCheckedChanged="OnOptionSelectionChanged">
+                            <StackPanel Spacing="2" Margin="4,0,0,0">
+                                <TextBlock Text="Custom file (pick existing or create &amp; save on the spot)"
+                                           FontSize="13"
+                                           FontWeight="SemiBold"
+                                           Foreground="#F0F4F8" />
+                            </StackPanel>
+                        </RadioButton>
+
+                        <StackPanel x:Name="CustomFileControlsPanel" Spacing="7" Margin="28,0,4,0" IsEnabled="False">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Classes="toolbar-btn"
+                                        Content="📂 Choose File..."
+                                        Padding="10,5"
+                                        Background="#2D2D30"
+                                        BorderBrush="#454954"
+                                        BorderThickness="1"
+                                        Click="OnPickCustomFileClick" />
+                                <Button Classes="toolbar-btn"
+                                        Content="✎ Create &amp; Save Now..."
+                                        Padding="10,5"
+                                        Background="#2D2D30"
+                                        BorderBrush="#454954"
+                                        BorderThickness="1"
+                                        Click="OnToggleCreateNewCustomClick" />
+                            </StackPanel>
+
+                            <!-- Collapsible On-the-Spot Starter File Creator -->
+                            <Border x:Name="InlineCreatorPanel"
+                                    IsVisible="False"
+                                    Background="#1B1C20"
+                                    BorderBrush="#3C4048"
+                                    BorderThickness="1"
+                                    CornerRadius="5"
+                                    Padding="9">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="Starter template contents (optional — leave blank for an empty saved file):"
+                                               FontSize="11"
+                                               Foreground="#9AA0A6" />
+                                    <TextBox x:Name="InlineCreatorTextBox"
+                                             AcceptsReturn="True"
+                                             Height="78"
+                                             FontFamily="Cascadia Code, Consolas, monospace"
+                                             FontSize="11.5"
+                                             Background="#141518"
+                                             BorderBrush="#343840"
+                                             Watermark="Type optional boilerplate here, then click Save Starter File As..." />
+                                    <Button Classes="accent-btn"
+                                            Content="💾 Save Starter File As..."
+                                            HorizontalAlignment="Right"
+                                            Padding="10,4"
+                                            FontSize="11.5"
+                                            Click="OnSaveNewStarterFileClick" />
+                                </StackPanel>
+                            </Border>
+
+                            <TextBlock x:Name="SelectedCustomPathText"
+                                       Text="No custom file selected yet."
+                                       FontSize="11.5"
+                                       Foreground="#9CDCFE"
+                                       TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <TextBlock x:Name="ValidationWarningText"
+                           IsVisible="False"
+                           Text="Please choose or save a custom file before confirming."
+                           FontSize="11.5"
+                           Foreground="#F87171"
+                           Margin="4,2,0,0" />
+            </StackPanel>
+        </ScrollViewer>
+
+        <StackPanel Grid.Row="2"
+                    Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    Spacing="10"
+                    Margin="0,14,0,0">
+            <Button x:Name="CancelModalBtn"
+                    Classes="toolbar-btn"
+                    Content="Keep Demo Open"
+                    Padding="13,6"
+                    Background="#2D2D30"
+                    Click="OnCancelCloseDemoClick" />
+            <Button x:Name="ConfirmModalBtn"
+                    Classes="accent-btn"
+                    Content="Save Choice &amp; Close Demo"
+                    IsDefault="True"
+                    Padding="14,6"
+                    Click="OnConfirmChoiceClick" />
+        </StackPanel>
+    </Grid>
+</Window>

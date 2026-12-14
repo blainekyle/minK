@@ -31,6 +31,8 @@ public class MainViewModel : ViewModelBase
     private readonly ScopedTeamAgentService _scopedTeamService;
     private readonly UpdateService _updateService = new();
     private FileSystemWatcher? _settingsWatcher;
+    private FileSystemWatcher? _previewDirWatcher;
+    private string? _watchedPreviewDir;
     private CancellationTokenSource? _settingsReloadDebounceCts;
     private CancellationTokenSource? _thermalPollCts;
 
@@ -56,11 +58,13 @@ public class MainViewModel : ViewModelBase
     private ChatTurn? _activeStreamingTurn;
     private bool _isOllamaOnline;
     private string _openedFolderName = "NO FOLDER OPENED";
+    private string? _openedFolderPath;
 
     private CancellationTokenSource? _generationCts;
     private CancellationTokenSource? _previewDebounceCts;
     private int _untitledCounter = 1;
     private long _saveRevision = 1;
+    private long _previewRenderGeneration;
 
     public IWebSurface? EditorSurface { get; private set; }
     public IWebSurface? DockedPreviewSurface { get; private set; }
@@ -74,6 +78,12 @@ public class MainViewModel : ViewModelBase
     public Func<AppSettings, Task<AppSettings?>>? ShowPreferencesDialog { get; set; }
     public Func<UpdateReleaseInfo, bool, Task<bool>>? ShowUpdateDialog { get; set; }
     public Func<Task<(bool Confirmed, bool DontAskAgain)>>? ConfirmClearChatDialog { get; set; }
+    public Func<bool, string, Task<Views.TabCloseUserDecision>>? ConfirmLastTabCloseAppDialog { get; set; }
+    public Func<string, Task<Views.TabCloseUserDecision>>? ConfirmDirtyTabCloseDialog { get; set; }
+    public Func<string, string?, Task<bool>>? ConfirmCreateMissingLinkedFileDialog { get; set; }
+    public Func<AppSettings, Task<Views.StartupDocumentChoiceResult?>>? PromptStartupChoiceOnDemoCloseDialog { get; set; }
+    public Func<IReadOnlyList<DuplicatedBase64AssetNotice>, string, Task<DuplicateBase64ResolutionMode>>? PromptDuplicateBase64ResolutionDialog { get; set; }
+    public Func<string, string?, Task<string?>>? PickSaveAssetFileDialog { get; set; }
     public Action? RequestOpenDetachedPreviewWindow { get; set; }
     public Action? RequestCloseDetachedPreviewWindow { get; set; }
     public Action? RequestOpenTabSearchFlyout { get; set; }
@@ -377,19 +387,50 @@ public class MainViewModel : ViewModelBase
     public bool ActiveTabAllBase64Collapsed =>
         ActiveTabHasBase64 && (_activeTab!.Base64CollapsedCount >= _activeTab.Base64BlobCount);
 
+    private string ActiveCollapsibleKindLabel
+    {
+        get
+        {
+            if (_activeTab == null || _activeTab.Base64BlobCount <= 0) return "Base64";
+            int total = _activeTab.Base64BlobCount;
+            int svg = Math.Clamp(_activeTab.CollapsibleSvgCount, 0, total);
+            if (svg <= 0) return "Base64";
+            if (svg >= total) return "SVG";
+            return "B64/SVG";
+        }
+    }
+
     public string Base64ToggleButtonText => !ActiveTabHasBase64
         ? ""
         : ActiveTabAllBase64Collapsed
-            ? $"▾ Expand Base64 ({_activeTab!.Base64BlobCount})"
-            : $"▸ Collapse Base64 ({_activeTab!.Base64BlobCount})";
+            ? $"▾ Expand {ActiveCollapsibleKindLabel} ({_activeTab!.Base64BlobCount})"
+            : $"▸ Collapse {ActiveCollapsibleKindLabel} ({_activeTab!.Base64BlobCount})";
 
-    public string Base64ToggleTooltipText => !ActiveTabHasBase64
-        ? ""
-        : ActiveTabAllBase64Collapsed
-            ? "Expand all inline base64 data embeds in active document"
-            : "Collapse all inline base64 data embeds after declaration + first 4 payload chars";
+    public string Base64ToggleTooltipText
+    {
+        get
+        {
+            if (!ActiveTabHasBase64 || _activeTab == null) return "";
+            string kind = ActiveCollapsibleKindLabel;
+            if (ActiveTabAllBase64Collapsed)
+            {
+                return kind switch
+                {
+                    "SVG" => "Expand all collapsed inline SVGs (>256 chars) in active document",
+                    "B64/SVG" => "Expand all collapsed inline Base64 and SVG (>256 chars) embeds in active document",
+                    _ => "Expand all inline base64 data embeds in active document"
+                };
+            }
+            return kind switch
+            {
+                "SVG" => "Collapse all inline SVGs (>256 chars) in active document",
+                "B64/SVG" => "Collapse all inline Base64 and SVG (>256 chars) embeds in active document",
+                _ => "Collapse all inline base64 data embeds after declaration + first 4 payload chars"
+            };
+        }
+    }
 
-    // Live GPU Hotspot & Flame-Superimposed Thermal Indicator Properties
+    // Live GPU Hotspot & Color-Coded Rectangular Border Thermal Indicator Properties
     public ThermalSnapshot LatestThermalSnapshot => _latestThermalSnapshot;
 
     public ThermalHeatLevel CurrentThermalHeatLevel =>
@@ -403,24 +444,6 @@ public class MainViewModel : ViewModelBase
         ? $"{Math.Round(_latestThermalSnapshot.PreferredGpuTempCelsius.Value):0}°C"
         : "";
 
-    public IBrush ThermalFlameOuterBrush => CurrentThermalHeatLevel switch
-    {
-        ThermalHeatLevel.Hot => SolidColorBrush.Parse("#EF4444"),
-        ThermalHeatLevel.Warm => SolidColorBrush.Parse("#FACC15"),
-        _ => HasGpuTempReading
-            ? SolidColorBrush.Parse("#8E96A4")
-            : SolidColorBrush.Parse("#68707C")
-    };
-
-    public IBrush ThermalFlameInnerBrush => CurrentThermalHeatLevel switch
-    {
-        ThermalHeatLevel.Hot => SolidColorBrush.Parse("#FCA5A5"),
-        ThermalHeatLevel.Warm => SolidColorBrush.Parse("#FEF08A"),
-        _ => HasGpuTempReading
-            ? SolidColorBrush.Parse("#CBD5E1")
-            : SolidColorBrush.Parse("#94A3B8")
-    };
-
     public IBrush GpuTempTextBrush => CurrentThermalHeatLevel switch
     {
         ThermalHeatLevel.Hot => SolidColorBrush.Parse("#FCA5A5"),
@@ -430,16 +453,18 @@ public class MainViewModel : ViewModelBase
 
     public IBrush ThermalBadgeBackgroundBrush => CurrentThermalHeatLevel switch
     {
-        ThermalHeatLevel.Hot => SolidColorBrush.Parse("#36181A"),
-        ThermalHeatLevel.Warm => SolidColorBrush.Parse("#332914"),
-        _ => SolidColorBrush.Parse("#26272B")
+        ThermalHeatLevel.Hot => SolidColorBrush.Parse("#341719"),
+        ThermalHeatLevel.Warm => SolidColorBrush.Parse("#302713"),
+        _ => SolidColorBrush.Parse("#222428")
     };
 
     public IBrush ThermalBadgeBorderBrush => CurrentThermalHeatLevel switch
     {
-        ThermalHeatLevel.Hot => SolidColorBrush.Parse("#DC2626"),
-        ThermalHeatLevel.Warm => SolidColorBrush.Parse("#CA8A04"),
-        _ => SolidColorBrush.Parse("#464952")
+        ThermalHeatLevel.Hot => SolidColorBrush.Parse("#EF4444"),
+        ThermalHeatLevel.Warm => SolidColorBrush.Parse("#FACC15"),
+        _ => HasGpuTempReading
+            ? SolidColorBrush.Parse("#8E96A4")
+            : SolidColorBrush.Parse("#585E6A")
     };
 
     public string ThermalIndicatorTooltip
@@ -669,77 +694,122 @@ public class MainViewModel : ViewModelBase
 
     private void CreateStarterWelcomeTab()
     {
-        const string starterHtml = """
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>minK Workspace</title>
-  <style>
-    :root {
-      --bg: #121417;
-      --card: #1c2026;
-      --accent: #38bdf8;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
+        CreateConfiguredStartupTabs();
     }
-    body {
-      margin: 0;
-      padding: 40px 28px;
-      font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.6;
+
+    public void CreateConfiguredStartupTabs()
+    {
+        string mode = (_settings.StartupDocumentMode ?? "demo").Trim().ToLowerInvariant();
+
+        if (mode == "custom_file" &&
+            !string.IsNullOrWhiteSpace(_settings.StartupCustomFilePath) &&
+            File.Exists(_settings.StartupCustomFilePath))
+        {
+            try
+            {
+                var customTab = DocumentTab.FromDisk(_settings.StartupCustomFilePath);
+                Tabs.Add(customTab);
+                if (customTab.Language == "html")
+                {
+                    _lastHtmlTab = customTab;
+                }
+                ActiveTab = customTab;
+                return;
+            }
+            catch
+            {
+                // Fall back safely to blank HTML if custom file could not be read
+                mode = "blank_html";
+            }
+        }
+
+        if (mode == "blank_html")
+        {
+            CreateBlankStarterTabForTypeKey("html");
+            return;
+        }
+
+        if (mode == "blank_type")
+        {
+            CreateBlankStarterTabForTypeKey(_settings.StartupBlankTypeKey);
+            return;
+        }
+
+        // Default ("demo"): Three-tab Rainbow Splatter Trail workspace (index.html + style.css + script.js)
+        // Materialize starter files into %LOCALAPPDATA%\minK\StarterDemo so closing style.css or script.js
+        // keeps rendering their effects from disk (and allows reopening via editor hyperlinks) unless deleted from disk.
+        string? stagedDemoDir = StarterDemoCatalog.EnsureStagedFilesOnDisk();
+
+        var htmlTab = new DocumentTab
+        {
+            Title = StarterDemoCatalog.HtmlFileName,
+            Language = "html",
+            CompanionBaseDirectory = stagedDemoDir,
+            SavedContent = StarterDemoCatalog.HtmlContent,
+            Content = StarterDemoCatalog.HtmlContent,
+            IsDirty = false,
+            IsStarterWelcomeTab = true,
+            IsStarterDemoHtml = true
+        };
+        htmlTab.RefreshCollapsibleEmbedCounts();
+
+        var cssTab = new DocumentTab
+        {
+            Title = StarterDemoCatalog.CssFileName,
+            Language = "css",
+            CompanionBaseDirectory = stagedDemoDir,
+            SavedContent = StarterDemoCatalog.CssContent,
+            Content = StarterDemoCatalog.CssContent,
+            IsDirty = false,
+            IsStarterWelcomeTab = true,
+            IsStarterDemoHtml = false
+        };
+        cssTab.RefreshCollapsibleEmbedCounts();
+
+        var jsTab = new DocumentTab
+        {
+            Title = StarterDemoCatalog.JsFileName,
+            Language = "javascript",
+            CompanionBaseDirectory = stagedDemoDir,
+            SavedContent = StarterDemoCatalog.JsContent,
+            Content = StarterDemoCatalog.JsContent,
+            IsDirty = false,
+            IsStarterWelcomeTab = true,
+            IsStarterDemoHtml = false
+        };
+        jsTab.RefreshCollapsibleEmbedCounts();
+
+        Tabs.Add(htmlTab);
+        Tabs.Add(cssTab);
+        Tabs.Add(jsTab);
+        _lastHtmlTab = htmlTab;
+        ActiveTab = htmlTab;
     }
-    .card {
-      max-width: 620px;
-      margin: 0 auto;
-      background: var(--card);
-      border: 1px solid #2d3540;
-      border-radius: 10px;
-      padding: 28px 32px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
-    }
-    h1 {
-      margin-top: 10px;
-      margin-bottom: 10px;
-      font-size: 1.65rem;
-      color: var(--accent);
-    }
-    p { color: var(--muted); margin-bottom: 0; }
-    .pill {
-      display: inline-block;
-      background: rgba(56, 189, 248, 0.14);
-      color: var(--accent);
-      border: 1px solid rgba(56, 189, 248, 0.3);
-      border-radius: 999px;
-      padding: 4px 12px;
-      font-size: 0.82rem;
-      font-weight: 600;
-    }
-  </style>
-</head>
-<body>
-  <main class="card">
-    <span class="pill">100% Local &amp; Air-Gapped</span>
-    <h1>minK Ready</h1>
-    <p>Press <strong>Ctrl+O</strong> to open an HTML file, edit directly with auto-closing tags, or ask your local Qwen model in the right panel to make reversible inline edits.</p>
-  </main>
-</body>
-</html>
-""";
+
+    private void CreateBlankStarterTabForTypeKey(string? typeKey)
+    {
+        var spec = NewFileTypeCatalog.ResolveByKeyOrDefault(typeKey, _settings.FileTypeUsageCounts);
+        int num = _untitledCounter++;
+        string title = spec.DefaultExtension.StartsWith(".", StringComparison.Ordinal)
+            ? $"untitled-{num}{spec.DefaultExtension}"
+            : $"{spec.DefaultExtension}-{num}";
 
         var tab = new DocumentTab
         {
-            Title = "index.html",
-            Language = "html",
-            SavedContent = starterHtml,
-            Content = starterHtml,
-            IsDirty = false
+            Title = title,
+            Language = spec.MonacoLanguage,
+            SavedContent = "",
+            Content = "",
+            IsDirty = false,
+            IsStarterWelcomeTab = true,
+            IsStarterDemoHtml = false
         };
 
         Tabs.Add(tab);
+        if (tab.Language == "html")
+        {
+            _lastHtmlTab = tab;
+        }
         ActiveTab = tab;
     }
 
@@ -772,22 +842,9 @@ public class MainViewModel : ViewModelBase
 
     private void CreateFallbackEmptyTab()
     {
-        var spec = NewFileTypeCatalog.ResolveByKeyOrDefault(null, _settings.FileTypeUsageCounts);
-        int num = _untitledCounter++;
-        string title = spec.DefaultExtension.StartsWith(".", StringComparison.Ordinal)
-            ? $"untitled-{num}{spec.DefaultExtension}"
-            : $"{spec.DefaultExtension}-{num}";
-
-        var tab = new DocumentTab
-        {
-            Title = title,
-            Language = spec.MonacoLanguage,
-            SavedContent = "",
-            Content = "",
-            IsDirty = false
-        };
-        Tabs.Add(tab);
-        ActiveTab = tab;
+        // When all open tabs are procedurally closed without the user choosing to exit minK,
+        // restore the user's configured startup document (demo trio, blank HTML, blank chosen type, or custom file).
+        CreateConfiguredStartupTabs();
     }
 
     public IReadOnlyList<NewFileTypeOption> GetOrderedNewFileTypes()
@@ -837,18 +894,33 @@ public class MainViewModel : ViewModelBase
         QueueSaveSettings();
     }
 
+    private List<DocumentTab> SnapshotUntouchedWelcomeTabs()
+    {
+        if (Tabs.Count > 0 && Tabs.All(t => t.IsStarterWelcomeTab && !t.IsDirty && t.FilePath == null))
+        {
+            return Tabs.ToList();
+        }
+        return new List<DocumentTab>();
+    }
+
+    private void DismissReplacedWelcomeTabs(List<DocumentTab> starters)
+    {
+        if (starters.Count == 0 || Tabs.Count <= starters.Count) return;
+
+        foreach (var s in starters)
+        {
+            if (Tabs.Count > 1 && Tabs.Contains(s))
+            {
+                CloseTabCore(s, recordInRecentlyClosed: false);
+            }
+        }
+    }
+
     private void OpenFileReplacingWelcomeIfUntouched(string fullPath)
     {
-        var starter = (Tabs.Count == 1 && Tabs[0].FilePath == null && !Tabs[0].IsDirty && Tabs[0].Title == "index.html")
-            ? Tabs[0]
-            : null;
-
+        var starters = SnapshotUntouchedWelcomeTabs();
         OpenFileFromPath(fullPath);
-
-        if (starter != null && Tabs.Count > 1 && Tabs.Contains(starter))
-        {
-            CloseTabCore(starter, recordInRecentlyClosed: false);
-        }
+        DismissReplacedWelcomeTabs(starters);
     }
 
     private void RecordRecentFileAndUsage(string fullPath, string? monacoLanguage = null)
@@ -933,8 +1005,6 @@ public class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CurrentThermalHeatLevel));
         OnPropertyChanged(nameof(HasGpuTempReading));
         OnPropertyChanged(nameof(GpuTempBadgeText));
-        OnPropertyChanged(nameof(ThermalFlameOuterBrush));
-        OnPropertyChanged(nameof(ThermalFlameInnerBrush));
         OnPropertyChanged(nameof(GpuTempTextBrush));
         OnPropertyChanged(nameof(ThermalBadgeBackgroundBrush));
         OnPropertyChanged(nameof(ThermalBadgeBorderBrush));
@@ -983,7 +1053,7 @@ public class MainViewModel : ViewModelBase
         string[] resolvedPaths = SingleInstanceService.ResolveCliPaths(args, Environment.CurrentDirectory);
         if (resolvedPaths.Length == 0) return;
 
-        var starter = (Tabs.Count == 1 && Tabs[0].FilePath == null && !Tabs[0].IsDirty) ? Tabs[0] : null;
+        var starters = SnapshotUntouchedWelcomeTabs();
         bool openedFile = false;
 
         foreach (string fullPath in resolvedPaths)
@@ -1015,9 +1085,9 @@ public class MainViewModel : ViewModelBase
             }
         }
 
-        if (openedFile && starter != null && Tabs.Count > 1 && Tabs.Contains(starter))
+        if (openedFile)
         {
-            CloseTabCore(starter, recordInRecentlyClosed: false);
+            DismissReplacedWelcomeTabs(starters);
         }
     }
 
@@ -1027,24 +1097,12 @@ public class MainViewModel : ViewModelBase
         string[]? paths = await PickOpenFilesDialog();
         if (paths == null || paths.Length == 0) return;
 
-        if (Tabs.Count == 1 && Tabs[0].FilePath == null && !Tabs[0].IsDirty && Tabs[0].Title == "index.html")
-        {
-            var starter = Tabs[0];
-            foreach (string p in paths)
-            {
-                OpenFileFromPath(p);
-            }
-            if (Tabs.Count > 1)
-            {
-                CloseTabCore(starter, recordInRecentlyClosed: false);
-            }
-            return;
-        }
-
+        var starters = SnapshotUntouchedWelcomeTabs();
         foreach (string path in paths)
         {
             OpenFileFromPath(path);
         }
+        DismissReplacedWelcomeTabs(starters);
     }
 
     public void OpenFileFromPath(string fullPath, bool allowCreateNew = false)
@@ -1066,6 +1124,7 @@ public class MainViewModel : ViewModelBase
                         existing.SavedContent = refreshed.SavedContent;
                         existing.Content = refreshed.Content;
                         existing.Base64BlobCount = refreshed.Base64BlobCount;
+                        existing.CollapsibleSvgCount = refreshed.CollapsibleSvgCount;
                         _ = SendToEditorAsync(new { type = "closeTab", tabId = existing.Id });
                         if (ActiveTab == existing)
                         {
@@ -1139,6 +1198,7 @@ public class MainViewModel : ViewModelBase
     {
         if (!Directory.Exists(folderPath)) return;
 
+        _openedFolderPath = Path.GetFullPath(folderPath);
         FolderFiles.Clear();
         string trimmedFolder = folderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         string folderLabel = Path.GetFileName(trimmedFolder);
@@ -1257,9 +1317,154 @@ public class MainViewModel : ViewModelBase
         await RefreshPreviewImmediateAsync();
     }
 
+    public async Task<bool> SaveSpecificTabAsync(DocumentTab tab)
+    {
+        if (tab == null) return false;
+
+        if (!string.IsNullOrEmpty(tab.FilePath))
+        {
+            await WriteTabToDiskAsync(tab, tab.FilePath);
+            return !tab.IsDirty;
+        }
+
+        if (PickSaveFileDialog == null) return false;
+        string? chosenPath = await PickSaveFileDialog(tab.Title);
+        if (string.IsNullOrEmpty(chosenPath)) return false;
+
+        string prevLang = tab.Language;
+        await WriteTabToDiskAsync(tab, chosenPath);
+
+        if (tab.Language != prevLang)
+        {
+            await SendToEditorAsync(new
+            {
+                type = "setLanguage",
+                tabId = tab.Id,
+                language = tab.Language
+            });
+        }
+
+        return !tab.IsDirty;
+    }
+
     private void CloseTab(DocumentTab? tab)
     {
+        if (tab == null) return;
+
+        bool hasUiHooks = ConfirmLastTabCloseAppDialog != null ||
+                          ConfirmDirtyTabCloseDialog != null ||
+                          PromptStartupChoiceOnDemoCloseDialog != null;
+        if (!hasUiHooks)
+        {
+            CloseTabCore(tab, recordInRecentlyClosed: true);
+            return;
+        }
+
+        _ = CloseTabInteractiveAsync(tab);
+    }
+
+    public async Task CloseTabInteractiveAsync(DocumentTab? tab)
+    {
+        if (tab == null || !Tabs.Contains(tab)) return;
+
+        // 1. Clicking X (or Ctrl+W) on the ONLY open tab -> prompt to close minK
+        //    (branching to "Save changes to [filename] and close minK?" when modified)
+        if (Tabs.Count == 1)
+        {
+            if (ConfirmLastTabCloseAppDialog != null)
+            {
+                var decision = await ConfirmLastTabCloseAppDialog(tab.IsDirty, tab.Title);
+                if (decision == Views.TabCloseUserDecision.Cancel)
+                {
+                    return;
+                }
+
+                if (decision == Views.TabCloseUserDecision.SaveAndProceed)
+                {
+                    bool saved = await SaveSpecificTabAsync(tab);
+                    if (!saved)
+                    {
+                        return; // User canceled Save As dialog -> abort closing minK
+                    }
+                }
+            }
+
+            if (tab.IsStarterDemoHtml && !_settings.HasConfiguredStartupDocument && PromptStartupChoiceOnDemoCloseDialog != null)
+            {
+                var choice = await PromptStartupChoiceOnDemoCloseDialog(_settings);
+                if (choice == null)
+                {
+                    return;
+                }
+                ApplyAndPersistStartupChoice(choice);
+                tab.IsStarterDemoHtml = false;
+            }
+
+            RequestGracefulShutdown?.Invoke();
+            return;
+        }
+
+        // 2. Multi-tab close: if this tab has unsaved modifications, ask to save before closing tab
+        if (tab.IsDirty && ConfirmDirtyTabCloseDialog != null)
+        {
+            var decision = await ConfirmDirtyTabCloseDialog(tab.Title);
+            if (decision == Views.TabCloseUserDecision.Cancel)
+            {
+                return;
+            }
+
+            if (decision == Views.TabCloseUserDecision.SaveAndProceed)
+            {
+                bool saved = await SaveSpecificTabAsync(tab);
+                if (!saved)
+                {
+                    return;
+                }
+            }
+        }
+
+        // 3. Closing the starter demo HTML tab (specifically HTML, not companion CSS/JS) triggers
+        //    the mandatory future-window startup document choice modal if not yet configured
+        if (tab.IsStarterDemoHtml && !_settings.HasConfiguredStartupDocument && PromptStartupChoiceOnDemoCloseDialog != null)
+        {
+            var choice = await PromptStartupChoiceOnDemoCloseDialog(_settings);
+            if (choice == null)
+            {
+                return; // Keep Demo Open
+            }
+
+            ApplyAndPersistStartupChoice(choice);
+            tab.IsStarterDemoHtml = false;
+        }
+
         CloseTabCore(tab, recordInRecentlyClosed: true);
+    }
+
+    public void ApplyAndPersistStartupChoice(Views.StartupDocumentChoiceResult choice)
+    {
+        _settings.HasConfiguredStartupDocument = true;
+        _settings.StartupDocumentMode = choice.Mode;
+        _settings.StartupBlankTypeKey = choice.BlankTypeKey;
+        _settings.StartupCustomFilePath = choice.CustomFilePath;
+        try
+        {
+            _settingsService.Save(_settings.Clone());
+        }
+        catch
+        {
+            QueueSaveSettings();
+        }
+    }
+
+    public void CloseAllTabsProcedurally()
+    {
+        foreach (var tab in Tabs.ToList())
+        {
+            _ = SendToEditorAsync(new { type = "closeTab", tabId = tab.Id });
+        }
+        Tabs.Clear();
+        _lastHtmlTab = null;
+        CreateFallbackEmptyTab();
     }
 
     private void CloseTabCore(DocumentTab? tab, bool recordInRecentlyClosed)
@@ -1289,7 +1494,8 @@ public class MainViewModel : ViewModelBase
                 tab.FilePath,
                 tab.Language,
                 tab.Content ?? "",
-                DateTimeOffset.UtcNow));
+                DateTimeOffset.UtcNow,
+                tab.CompanionBaseDirectory));
 
             while (RecentlyClosedTabs.Count > MaxRecentFiles)
             {
@@ -1345,11 +1551,12 @@ public class MainViewModel : ViewModelBase
         {
             Title = record.Title,
             FilePath = record.FilePath,
+            CompanionBaseDirectory = record.CompanionBaseDirectory,
             Language = record.Language,
             SavedContent = string.IsNullOrEmpty(record.FilePath) ? "" : record.LastContentSnapshot,
-            Content = record.LastContentSnapshot,
-            Base64BlobCount = DocumentTab.CountBase64Embeds(record.LastContentSnapshot)
+            Content = record.LastContentSnapshot
         };
+        restored.RefreshCollapsibleEmbedCounts();
         if (string.IsNullOrEmpty(record.FilePath) && string.IsNullOrEmpty(record.LastContentSnapshot))
         {
             restored.IsDirty = false;
@@ -1432,7 +1639,8 @@ public class MainViewModel : ViewModelBase
             nameof(DocumentTab.PendingHunkCount) or
             nameof(DocumentTab.Language) or
             nameof(DocumentTab.Base64BlobCount) or
-            nameof(DocumentTab.Base64CollapsedCount))
+            nameof(DocumentTab.Base64CollapsedCount) or
+            nameof(DocumentTab.CollapsibleSvgCount))
         {
             NotifyActiveTabComputedProperties();
         }
@@ -1563,6 +1771,7 @@ public class MainViewModel : ViewModelBase
                         case "saveAs": _ = SaveActiveFileAsAsync(); break;
                         case "openFile": _ = OpenFilesInteractiveAsync(); break;
                         case "newFile": CreateNewUntitledTab(); break;
+                        case "closeActiveTab": CloseTab(_activeTab); break;
                         case "reopenClosedTab": ReopenLastClosedTab(); break;
                         case "searchTabs": RequestOpenTabSearchFlyout?.Invoke(); break;
                         case "toggleExplorer": IsExplorerVisible = !IsExplorerVisible; break;
@@ -1656,11 +1865,26 @@ public class MainViewModel : ViewModelBase
                     {
                         tab.Base64BlobCount = root.GetProperty("totalCount").GetInt32();
                         tab.Base64CollapsedCount = root.GetProperty("collapsedCount").GetInt32();
+                        if (root.TryGetProperty("svgCount", out var svgProp) && svgProp.ValueKind == JsonValueKind.Number)
+                        {
+                            tab.CollapsibleSvgCount = svgProp.GetInt32();
+                        }
                         if (tab == _activeTab)
                         {
                             NotifyBase64ComputedProperties();
                         }
                     }
+                    break;
+                }
+
+                case "openLinkedReference":
+                {
+                    string? tabId = root.TryGetProperty("tabId", out var tid) ? tid.GetString() : null;
+                    string? reference = root.TryGetProperty("reference", out var refProp) ? refProp.GetString() : null;
+                    var srcTab = !string.IsNullOrEmpty(tabId)
+                        ? Tabs.FirstOrDefault(t => t.Id == tabId) ?? _activeTab
+                        : _activeTab;
+                    _ = OpenLinkedReferenceAsync(reference, srcTab);
                     break;
                 }
             }
@@ -1835,8 +2059,359 @@ public class MainViewModel : ViewModelBase
         });
     }
 
+    public void DisposePreviewDirectoryWatcher()
+    {
+        try
+        {
+            if (_previewDirWatcher != null)
+            {
+                _previewDirWatcher.EnableRaisingEvents = false;
+                _previewDirWatcher.Dispose();
+                _previewDirWatcher = null;
+            }
+        }
+        catch
+        {
+        }
+        _watchedPreviewDir = null;
+    }
+
+    private void SyncPreviewDirectoryWatcher(string? directory)
+    {
+        string? normalized = !string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory)
+            ? Path.GetFullPath(directory)
+            : null;
+
+        if (string.Equals(_watchedPreviewDir, normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        DisposePreviewDirectoryWatcher();
+        if (normalized == null) return;
+
+        try
+        {
+            var watcher = new FileSystemWatcher(normalized)
+            {
+                IncludeSubdirectories = true,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size
+            };
+
+            FileSystemEventHandler onFsChange = (_, e) =>
+            {
+                if (string.IsNullOrEmpty(e.Name)) return;
+                if (e.Name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) ||
+                    e.Name.EndsWith("~", StringComparison.Ordinal))
+                {
+                    return;
+                }
+                ScheduleDebouncedLivePreview();
+            };
+
+            RenamedEventHandler onFsRename = (_, _) => ScheduleDebouncedLivePreview();
+
+            watcher.Changed += onFsChange;
+            watcher.Created += onFsChange;
+            watcher.Deleted += onFsChange;
+            watcher.Renamed += onFsRename;
+            watcher.EnableRaisingEvents = true;
+
+            _previewDirWatcher = watcher;
+            _watchedPreviewDir = normalized;
+        }
+        catch
+        {
+            // Ignore watcher errors on restricted/network paths
+        }
+    }
+
+    public async Task<bool> OpenLinkedReferenceAsync(string? rawReference, DocumentTab? explicitSourceTab = null)
+    {
+        var sourceTab = explicitSourceTab ?? _activeTab;
+        if (sourceTab == null ||
+            !TryCleanLocalNavigableDocumentPath(rawReference, out string cleanRelativePath, out bool wasRootRelative))
+        {
+            return false;
+        }
+
+        string fileNameOnly = Path.GetFileName(cleanRelativePath);
+
+        // 1. Check minK Chat multi-snippet relational manifest aliases first
+        if (!string.IsNullOrEmpty(sourceTab.FilePath))
+        {
+            var chatCompanions = ChatSnippetManifestService.GetLinkedCompanionsForHtml(sourceTab.FilePath);
+            var matchedChatComp = chatCompanions.LastOrDefault(c =>
+                c.VirtualAliases.Any(a =>
+                    string.Equals(a, cleanRelativePath, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(a, fileNameOnly, StringComparison.OrdinalIgnoreCase)));
+
+            if (matchedChatComp != null)
+            {
+                var openChatTab = Tabs.FirstOrDefault(t =>
+                    !string.IsNullOrEmpty(t.FilePath) &&
+                    string.Equals(t.FilePath, matchedChatComp.DiskFullPath, StringComparison.OrdinalIgnoreCase));
+                if (openChatTab != null)
+                {
+                    ActiveTab = openChatTab;
+                    EditorSurface?.Focus();
+                    return true;
+                }
+
+                if (File.Exists(matchedChatComp.DiskFullPath))
+                {
+                    OpenFileFromPath(matchedChatComp.DiskFullPath);
+                    EditorSurface?.Focus();
+                    return true;
+                }
+            }
+        }
+
+        // 2. Resolve target full disk path against the source tab's effective directory (or opened workspace folder)
+        string? primaryBaseDir = sourceTab.EffectiveDirectory ?? _openedFolderPath;
+        if (wasRootRelative && !string.IsNullOrEmpty(_openedFolderPath) && Directory.Exists(_openedFolderPath))
+        {
+            string rootCandidate = Path.GetFullPath(Path.Combine(_openedFolderPath, cleanRelativePath));
+            if (File.Exists(rootCandidate))
+            {
+                primaryBaseDir = _openedFolderPath;
+            }
+        }
+
+        string? resolvedFullPath = null;
+        if (!string.IsNullOrEmpty(primaryBaseDir))
+        {
+            try
+            {
+                resolvedFullPath = Path.GetFullPath(Path.Combine(primaryBaseDir, cleanRelativePath));
+            }
+            catch
+            {
+                resolvedFullPath = null;
+            }
+        }
+
+        // 3. Check if the target document is already open in a tab
+        if (!string.IsNullOrEmpty(resolvedFullPath))
+        {
+            var openDiskMatch = Tabs.FirstOrDefault(t =>
+                (!string.IsNullOrEmpty(t.FilePath) &&
+                 string.Equals(Path.GetFullPath(t.FilePath), resolvedFullPath, StringComparison.OrdinalIgnoreCase)) ||
+                (t.FilePath == null &&
+                 !string.IsNullOrEmpty(t.CompanionBaseDirectory) &&
+                 string.Equals(Path.GetFullPath(Path.Combine(t.CompanionBaseDirectory, t.Title)), resolvedFullPath, StringComparison.OrdinalIgnoreCase)));
+
+            if (openDiskMatch != null)
+            {
+                ActiveTab = openDiskMatch;
+                EditorSurface?.Focus();
+                return true;
+            }
+        }
+
+        if (sourceTab.FilePath == null)
+        {
+            var openUnsavedSibling = Tabs.FirstOrDefault(t =>
+                t != sourceTab &&
+                t.FilePath == null &&
+                string.Equals(t.Title, fileNameOnly, StringComparison.OrdinalIgnoreCase));
+            if (openUnsavedSibling != null)
+            {
+                ActiveTab = openUnsavedSibling;
+                EditorSurface?.Focus();
+                return true;
+            }
+        }
+
+        // 4. Check if the target file exists on disk
+        if (!string.IsNullOrEmpty(resolvedFullPath) && File.Exists(resolvedFullPath))
+        {
+            // Starter Demo workspace tab (unsaved in-editor, backed by StarterDemo directory on disk)
+            if (sourceTab.FilePath == null && !string.IsNullOrEmpty(sourceTab.CompanionBaseDirectory))
+            {
+                string? diskText = SafeReadFileText(resolvedFullPath);
+                if (diskText != null)
+                {
+                    var starterCompanion = new DocumentTab
+                    {
+                        Title = Path.GetFileName(resolvedFullPath),
+                        CompanionBaseDirectory = sourceTab.CompanionBaseDirectory,
+                        SavedContent = diskText,
+                        Content = diskText,
+                        IsDirty = false,
+                        IsStarterWelcomeTab = sourceTab.IsStarterWelcomeTab,
+                        IsStarterDemoHtml = false
+                    };
+                    starterCompanion.DetectLanguage(resolvedFullPath);
+                    starterCompanion.RefreshCollapsibleEmbedCounts();
+                    Tabs.Add(starterCompanion);
+                    ActiveTab = starterCompanion;
+                    EditorSurface?.Focus();
+                    return true;
+                }
+            }
+            else
+            {
+                OpenFileFromPath(resolvedFullPath);
+                EditorSurface?.Focus();
+                return true;
+            }
+        }
+
+        // 5. File was moved/deleted or not created yet -> offer to create & open it
+        if (ConfirmCreateMissingLinkedFileDialog != null)
+        {
+            string? displayFullPath = sourceTab.FilePath != null ? resolvedFullPath : null;
+            bool shouldCreate = await ConfirmCreateMissingLinkedFileDialog(cleanRelativePath, displayFullPath);
+            if (shouldCreate)
+            {
+                if (sourceTab.FilePath != null && !string.IsNullOrEmpty(resolvedFullPath))
+                {
+                    var createdTab = DocumentTab.ForNewPath(resolvedFullPath);
+                    Tabs.Add(createdTab);
+                    ActiveTab = createdTab;
+                }
+                else
+                {
+                    var untitledTab = new DocumentTab
+                    {
+                        Title = string.IsNullOrWhiteSpace(fileNameOnly) ? "untitled.txt" : fileNameOnly,
+                        CompanionBaseDirectory = sourceTab.CompanionBaseDirectory,
+                        SavedContent = "",
+                        Content = "",
+                        IsDirty = false
+                    };
+                    untitledTab.DetectLanguage(untitledTab.Title);
+                    Tabs.Add(untitledTab);
+                    ActiveTab = untitledTab;
+                }
+                EditorSurface?.Focus();
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static readonly HashSet<string> BinaryNonEditableExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".avif", ".tiff", ".tif",
+        ".woff", ".woff2", ".ttf", ".otf", ".eot",
+        ".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a",
+        ".mp4", ".webm", ".mov", ".avi", ".mkv",
+        ".pdf", ".zip", ".gz", ".tar", ".7z", ".rar",
+        ".exe", ".dll", ".pdb", ".bin", ".wasm"
+    };
+
+    public static bool TryCleanLocalNavigableDocumentPath(
+        string? rawReference,
+        out string cleanRelativePath,
+        out bool wasRootRelative)
+    {
+        cleanRelativePath = "";
+        wasRootRelative = false;
+
+        if (!TryCleanLocalReferencePathCore(rawReference, out string cleaned, out bool rootRel))
+        {
+            return false;
+        }
+
+        string ext = Path.GetExtension(cleaned);
+        if (!string.IsNullOrEmpty(ext) && BinaryNonEditableExtensions.Contains(ext))
+        {
+            return false;
+        }
+
+        cleanRelativePath = cleaned;
+        wasRootRelative = rootRel;
+        return true;
+    }
+
+    private static bool TryCleanLocalReferencePathCore(
+        string? rawReference,
+        out string cleanRelativePath,
+        out bool wasRootRelative)
+    {
+        cleanRelativePath = "";
+        wasRootRelative = false;
+        if (string.IsNullOrWhiteSpace(rawReference)) return false;
+
+        string trimmed = rawReference.Trim();
+        if (trimmed.StartsWith("#", StringComparison.Ordinal) ||
+            trimmed.StartsWith("//", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        // Reject external or virtual scheme URIs (http:, https:, data:, blob:, mailto:, javascript:, etc.)
+        int colonIdx = trimmed.IndexOf(':');
+        if (colonIdx > 0)
+        {
+            bool validSchemePrefix = char.IsLetter(trimmed[0]);
+            for (int i = 1; i < colonIdx && validSchemePrefix; i++)
+            {
+                char c = trimmed[i];
+                if (!char.IsLetterOrDigit(c) && c is not ('+' or '-' or '.'))
+                {
+                    validSchemePrefix = false;
+                }
+            }
+            if (validSchemePrefix)
+            {
+                return false;
+            }
+        }
+
+        int qIdx = trimmed.IndexOfAny(new[] { '?', '#' });
+        if (qIdx >= 0)
+        {
+            trimmed = trimmed[..qIdx];
+        }
+
+        try
+        {
+            trimmed = Uri.UnescapeDataString(trimmed).Trim();
+        }
+        catch
+        {
+            trimmed = trimmed.Trim();
+        }
+
+        if (string.IsNullOrWhiteSpace(trimmed)) return false;
+        if (trimmed.Contains("${", StringComparison.Ordinal) ||
+            trimmed.Contains("{{", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        string normalized = trimmed.Replace('\\', '/');
+        if (normalized.StartsWith("/", StringComparison.Ordinal))
+        {
+            wasRootRelative = true;
+            normalized = normalized.TrimStart('/');
+        }
+        while (normalized.StartsWith("./", StringComparison.Ordinal))
+        {
+            normalized = normalized[2..];
+        }
+
+        if (string.IsNullOrWhiteSpace(normalized) || normalized.EndsWith("/", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (normalized.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
+        {
+            return false;
+        }
+
+        cleanRelativePath = normalized.Replace('/', Path.DirectorySeparatorChar);
+        return true;
+    }
+
     public async Task RefreshPreviewImmediateAsync()
     {
+        long gen = Interlocked.Increment(ref _previewRenderGeneration);
         OnPropertyChanged(nameof(PreviewTargetTitle));
 
         var surface = GetActivePreviewSurface();
@@ -1847,6 +2422,7 @@ public class MainViewModel : ViewModelBase
         var targetTab = GetPreviewTargetTab();
         if (targetTab == null)
         {
+            SyncPreviewDirectoryWatcher(null);
             await surface.NavigateToStringAsync(BuildStatusCardHtml(
                 "No Previewable Document Open",
                 "Open or switch to an .html, .md, or .svg file tab to preview it in Chromium."));
@@ -1854,8 +2430,9 @@ public class MainViewModel : ViewModelBase
         }
 
         string? filePath = targetTab.FilePath;
-        string? assetDir = !string.IsNullOrEmpty(filePath) ? Path.GetDirectoryName(filePath) : null;
+        string? assetDir = targetTab.EffectiveDirectory ?? _openedFolderPath;
         bool hasAssetDir = !string.IsNullOrEmpty(assetDir) && Directory.Exists(assetDir);
+        SyncPreviewDirectoryWatcher(hasAssetDir ? assetDir : null);
         if (hasAssetDir)
         {
             surface.MapLocalFolder("mink.assets", assetDir!);
@@ -1871,6 +2448,7 @@ public class MainViewModel : ViewModelBase
                 bool dark = _isPreviewDarkMode;
                 string mdHtml = await Task.Run(() =>
                     MarkdownPreviewRenderer.RenderToHtml(rawMd, dark, hasAssetDir, title));
+                if (gen != Interlocked.Read(ref _previewRenderGeneration)) return;
                 await surface.NavigateToStringAsync(mdHtml);
             }
             else
@@ -1884,6 +2462,7 @@ public class MainViewModel : ViewModelBase
                         string diskMd = File.ReadAllText(filePath);
                         return MarkdownPreviewRenderer.RenderToHtml(diskMd, dark, injectAssetBaseTag: true, title);
                     });
+                    if (gen != Interlocked.Read(ref _previewRenderGeneration)) return;
                     await surface.NavigateToStringAsync(mdHtml);
                 }
                 else if (!string.IsNullOrEmpty(targetTab.SavedContent))
@@ -1893,6 +2472,7 @@ public class MainViewModel : ViewModelBase
                     bool dark = _isPreviewDarkMode;
                     string mdHtml = await Task.Run(() =>
                         MarkdownPreviewRenderer.RenderToHtml(savedMd, dark, hasAssetDir, title));
+                    if (gen != Interlocked.Read(ref _previewRenderGeneration)) return;
                     await surface.NavigateToStringAsync(mdHtml);
                 }
                 else
@@ -1906,6 +2486,7 @@ public class MainViewModel : ViewModelBase
         }
 
         // 2. HTML / SVG Document Preview
+        string? targetEffectiveDir = assetDir;
         var openTabSnapshots = Tabs
             .Where(s => s != targetTab &&
                         !string.IsNullOrWhiteSpace(s.Title) &&
@@ -1913,6 +2494,7 @@ public class MainViewModel : ViewModelBase
             .Select(s => (
                 s.Title,
                 s.FilePath,
+                EffectiveDirectory: s.EffectiveDirectory,
                 NormalizedLanguage: s.Language is "javascript" or "typescript" ? "javascript" : "css",
                 s.Content,
                 s.SavedContent))
@@ -1925,10 +2507,12 @@ public class MainViewModel : ViewModelBase
 
             string liveHtml = await Task.Run(() =>
             {
-                var companions = BuildCompanionAliasListOffThread(filePath, openTabSnapshots, useLiveTabContent: true);
-                return BuildLivePreviewHtml(rawHtml, companions, hasAssetDir, dark);
+                var companions = BuildCompanionAliasListOffThread(filePath, targetEffectiveDir, openTabSnapshots, useLiveTabContent: true);
+                var openDiskTabs = BuildOpenDiskTabsSnapshot(openTabSnapshots, useLiveTabContent: true);
+                return BuildLivePreviewHtml(rawHtml, companions, hasAssetDir, dark, targetEffectiveDir, openDiskTabs);
             });
 
+            if (gen != Interlocked.Read(ref _previewRenderGeneration)) return;
             await surface.NavigateToStringAsync(liveHtml);
         }
         else
@@ -1936,31 +2520,27 @@ public class MainViewModel : ViewModelBase
             if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
             {
                 bool dark = _isPreviewDarkMode;
-                var manifestLinks = ChatSnippetManifestService.GetLinkedCompanionsForHtml(filePath);
-                if (manifestLinks.Count > 0)
+                string renderedSaved = await Task.Run(() =>
                 {
-                    string renderedSaved = await Task.Run(() =>
-                    {
-                        string diskHtml = SafeReadFileText(filePath) ?? targetTab.SavedContent;
-                        var savedCompanions = BuildCompanionAliasListOffThread(filePath, openTabSnapshots, useLiveTabContent: false);
-                        return BuildLivePreviewHtml(diskHtml, savedCompanions, injectAssetBaseTag: true, dark);
-                    });
-                    await surface.NavigateToStringAsync(renderedSaved);
-                }
-                else
-                {
-                    string dir = Path.GetDirectoryName(filePath)!;
-                    string fileName = Path.GetFileName(filePath);
-                    surface.MapLocalFolder("mink.saved", dir);
-                    await surface.NavigateAsync($"https://mink.saved/{Uri.EscapeDataString(fileName)}?rev={_saveRevision}");
-                }
+                    string diskHtml = SafeReadFileText(filePath) ?? targetTab.SavedContent;
+                    var savedCompanions = BuildCompanionAliasListOffThread(filePath, targetEffectiveDir, openTabSnapshots, useLiveTabContent: false);
+                    var openDiskTabs = BuildOpenDiskTabsSnapshot(openTabSnapshots, useLiveTabContent: false);
+                    return BuildLivePreviewHtml(diskHtml, savedCompanions, injectAssetBaseTag: true, dark, targetEffectiveDir, openDiskTabs);
+                });
+                if (gen != Interlocked.Read(ref _previewRenderGeneration)) return;
+                await surface.NavigateToStringAsync(renderedSaved);
             }
             else if (!string.IsNullOrEmpty(targetTab.SavedContent))
             {
                 string saved = targetTab.SavedContent;
                 bool dark = _isPreviewDarkMode;
                 string renderedSaved = await Task.Run(() =>
-                    BuildLivePreviewHtml(saved, Array.Empty<(string, string, string)>(), hasAssetDir, dark));
+                {
+                    var savedCompanions = BuildCompanionAliasListOffThread(filePath, targetEffectiveDir, openTabSnapshots, useLiveTabContent: false);
+                    var openDiskTabs = BuildOpenDiskTabsSnapshot(openTabSnapshots, useLiveTabContent: false);
+                    return BuildLivePreviewHtml(saved, savedCompanions, hasAssetDir, dark, targetEffectiveDir, openDiskTabs);
+                });
+                if (gen != Interlocked.Read(ref _previewRenderGeneration)) return;
                 await surface.NavigateToStringAsync(renderedSaved);
             }
             else
@@ -1972,19 +2552,79 @@ public class MainViewModel : ViewModelBase
         }
     }
 
+    private static List<(string FullPath, string Language, string Content)> BuildOpenDiskTabsSnapshot(
+        List<(string Title, string? FilePath, string? EffectiveDirectory, string NormalizedLanguage, string Content, string SavedContent)> openTabs,
+        bool useLiveTabContent)
+    {
+        var list = new List<(string FullPath, string Language, string Content)>();
+        foreach (var t in openTabs)
+        {
+            string? fullPath = null;
+            if (!string.IsNullOrEmpty(t.FilePath))
+            {
+                try { fullPath = Path.GetFullPath(t.FilePath); } catch { }
+            }
+            else if (!string.IsNullOrEmpty(t.EffectiveDirectory) && !string.IsNullOrEmpty(t.Title))
+            {
+                try { fullPath = Path.GetFullPath(Path.Combine(t.EffectiveDirectory, t.Title)); } catch { }
+            }
+
+            if (string.IsNullOrEmpty(fullPath)) continue;
+
+            if (useLiveTabContent)
+            {
+                list.Add((fullPath, t.NormalizedLanguage, t.Content));
+            }
+            else
+            {
+                string? diskBody = SafeReadFileText(fullPath);
+                if (diskBody != null)
+                {
+                    list.Add((fullPath, t.NormalizedLanguage, diskBody));
+                }
+            }
+        }
+        return list;
+    }
+
     private static List<(string Alias, string Language, string Content)> BuildCompanionAliasListOffThread(
         string? htmlFilePath,
-        List<(string Title, string? FilePath, string NormalizedLanguage, string Content, string SavedContent)> openTabs,
+        string? targetEffectiveDir,
+        List<(string Title, string? FilePath, string? EffectiveDirectory, string NormalizedLanguage, string Content, string SavedContent)> openTabs,
         bool useLiveTabContent)
     {
         var byAlias = new Dictionary<string, (string Alias, string Language, string Content)>(StringComparer.OrdinalIgnoreCase);
 
-        // 1. Standard open sibling tabs matched by their actual tab filename (e.g. style.css, script.js)
-        if (useLiveTabContent)
+        // 1. Open sibling tabs in the same effective workspace directory (or unsaved workspace)
+        foreach (var tab in openTabs)
         {
-            foreach (var tab in openTabs)
+            if (!string.IsNullOrEmpty(targetEffectiveDir) &&
+                !string.IsNullOrEmpty(tab.EffectiveDirectory) &&
+                !string.Equals(
+                    Path.GetFullPath(targetEffectiveDir),
+                    Path.GetFullPath(tab.EffectiveDirectory),
+                    StringComparison.OrdinalIgnoreCase))
             {
-                byAlias[tab.Title] = (tab.Title, tab.NormalizedLanguage, tab.Content);
+                continue;
+            }
+
+            if (!useLiveTabContent && !string.IsNullOrEmpty(tab.EffectiveDirectory))
+            {
+                string diskPath = !string.IsNullOrEmpty(tab.FilePath)
+                    ? tab.FilePath
+                    : Path.Combine(tab.EffectiveDirectory, tab.Title);
+                string? diskContent = SafeReadFileText(diskPath);
+                if (diskContent != null)
+                {
+                    byAlias[tab.Title] = (tab.Title, tab.NormalizedLanguage, diskContent);
+                }
+                continue;
+            }
+
+            string tabBody = useLiveTabContent ? tab.Content : tab.SavedContent;
+            if (useLiveTabContent || !string.IsNullOrEmpty(tabBody))
+            {
+                byAlias[tab.Title] = (tab.Title, tab.NormalizedLanguage, tabBody);
             }
         }
 
@@ -2006,8 +2646,7 @@ public class MainViewModel : ViewModelBase
             }
             else
             {
-                resolvedContent = SafeReadFileText(comp.DiskFullPath) ??
-                                  (matchingOpenTab.Title != null ? matchingOpenTab.SavedContent : null);
+                resolvedContent = SafeReadFileText(comp.DiskFullPath);
             }
 
             if (resolvedContent == null) continue;
@@ -2039,11 +2678,79 @@ public class MainViewModel : ViewModelBase
         }
     }
 
+    private static string EscapeClosingScriptTagInJs(string jsContent)
+    {
+        if (string.IsNullOrEmpty(jsContent) ||
+            jsContent.IndexOf("</script", StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return jsContent;
+        }
+        return Regex.Replace(jsContent, @"</(script\b)", @"<\/$1", RegexOptions.IgnoreCase);
+    }
+
+    private static string RewriteRelativeCssUrlsForBaseDirectory(string cssContent, string cssFileDir, string htmlBaseDir)
+    {
+        if (string.IsNullOrEmpty(cssContent)) return cssContent;
+
+        string fullCssDir;
+        string fullBaseDir;
+        try
+        {
+            fullCssDir = Path.GetFullPath(cssFileDir);
+            fullBaseDir = Path.GetFullPath(htmlBaseDir);
+        }
+        catch
+        {
+            return cssContent;
+        }
+
+        if (string.Equals(fullCssDir, fullBaseDir, StringComparison.OrdinalIgnoreCase) ||
+            cssContent.IndexOf("url(", StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return cssContent;
+        }
+
+        return Regex.Replace(
+            cssContent,
+            @"\burl\(\s*([""']?)([^""')\r\n]+)\1\s*\)",
+            m =>
+            {
+                string quote = m.Groups[1].Value;
+                string rawUrl = m.Groups[2].Value.Trim();
+                if (!TryCleanLocalReferencePathCore(rawUrl, out string cleanRel, out bool wasRootRel) || wasRootRel)
+                {
+                    return m.Value;
+                }
+
+                string suffix = "";
+                int qIdx = rawUrl.IndexOfAny(new[] { '?', '#' });
+                if (qIdx >= 0) suffix = rawUrl[qIdx..];
+
+                try
+                {
+                    string absAsset = Path.GetFullPath(Path.Combine(fullCssDir, cleanRel));
+                    string relToHtml = Path.GetRelativePath(fullBaseDir, absAsset).Replace('\\', '/');
+                    if (relToHtml.StartsWith("..", StringComparison.Ordinal))
+                    {
+                        return m.Value;
+                    }
+                    return $"url({quote}{relToHtml}{suffix}{quote})";
+                }
+                catch
+                {
+                    return m.Value;
+                }
+            },
+            RegexOptions.IgnoreCase);
+    }
+
     public static string BuildLivePreviewHtml(
         string html,
         IReadOnlyList<(string Title, string Language, string Content)> siblings,
         bool injectAssetBaseTag,
-        bool isDarkMode = false)
+        bool isDarkMode = false,
+        string? baseDirectory = null,
+        IReadOnlyList<(string FullPath, string Language, string Content)>? openDiskTabs = null)
     {
         foreach (var sibling in siblings)
         {
@@ -2064,6 +2771,7 @@ public class MainViewModel : ViewModelBase
                 string pattern = $@"<script\b[^>]*src\s*=\s*[""'](?:\./|/)?{Regex.Escape(sibling.Title)}(?:[?#][^""']*)?[""'][^>]*>\s*</script>";
                 if (Regex.IsMatch(html, pattern, RegexOptions.IgnoreCase))
                 {
+                    string safeJs = EscapeClosingScriptTagInJs(sibling.Content);
                     html = Regex.Replace(
                         html,
                         pattern,
@@ -2071,11 +2779,124 @@ public class MainViewModel : ViewModelBase
                         {
                             bool isModule = Regex.IsMatch(m.Value, @"\btype\s*=\s*[""']module[""']", RegexOptions.IgnoreCase);
                             string openTag = isModule ? "<script type=\"module\">" : "<script>";
-                            return $"{openTag}/* Live Companion: {sibling.Title} */\n{sibling.Content}\n</script>";
+                            return $"{openTag}/* Live Companion: {sibling.Title} */\n{safeJs}\n</script>";
                         },
                         RegexOptions.IgnoreCase);
                 }
             }
+        }
+
+        // Resolve any remaining local <link rel="stylesheet" href="..."> and <script src="..."></script>
+        // against open subfolder tabs or closed files on disk (unless moved or deleted from disk).
+        if (!string.IsNullOrEmpty(baseDirectory) && Directory.Exists(baseDirectory))
+        {
+            string fullBaseDir = Path.GetFullPath(baseDirectory);
+
+            html = Regex.Replace(
+                html,
+                @"<link\b[^>]*/?>",
+                m =>
+                {
+                    string tag = m.Value;
+                    if (!Regex.IsMatch(tag, @"\brel\s*=\s*[""'][^""']*\bstylesheet\b[^""']*[""']", RegexOptions.IgnoreCase))
+                    {
+                        return tag;
+                    }
+
+                    var hrefMatch = Regex.Match(tag, @"\bhref\s*=\s*([""'])([^""']+)\1", RegexOptions.IgnoreCase);
+                    if (!hrefMatch.Success)
+                    {
+                        return tag;
+                    }
+
+                    string rawHref = hrefMatch.Groups[2].Value;
+                    if (!TryCleanLocalReferencePathCore(rawHref, out string cleanRel, out _))
+                    {
+                        return tag; // External CDN URL -> leave untouched
+                    }
+
+                    string resolvedFull;
+                    try
+                    {
+                        resolvedFull = Path.GetFullPath(Path.Combine(fullBaseDir, cleanRel));
+                    }
+                    catch
+                    {
+                        return tag;
+                    }
+
+                    string? cssText = null;
+                    if (openDiskTabs != null)
+                    {
+                        var openMatch = openDiskTabs.FirstOrDefault(t =>
+                            t.Language == "css" &&
+                            string.Equals(t.FullPath, resolvedFull, StringComparison.OrdinalIgnoreCase));
+                        if (!string.IsNullOrEmpty(openMatch.FullPath))
+                        {
+                            cssText = openMatch.Content;
+                        }
+                    }
+
+                    cssText ??= SafeReadFileText(resolvedFull);
+                    string displayRel = cleanRel.Replace('\\', '/');
+                    if (cssText == null)
+                    {
+                        return $"<!-- Missing linked stylesheet (not on disk): {displayRel} -->";
+                    }
+
+                    string cssDir = Path.GetDirectoryName(resolvedFull) ?? fullBaseDir;
+                    string rewrittenCss = RewriteRelativeCssUrlsForBaseDirectory(cssText, cssDir, fullBaseDir);
+                    return $"<style>/* Disk Companion: {displayRel} */\n{rewrittenCss}\n</style>";
+                },
+                RegexOptions.IgnoreCase);
+
+            html = Regex.Replace(
+                html,
+                @"<script\b[^>]*\bsrc\s*=\s*([""'])([^""']+)\1[^>]*>\s*</script>",
+                m =>
+                {
+                    string tag = m.Value;
+                    string rawSrc = m.Groups[2].Value;
+                    if (!TryCleanLocalReferencePathCore(rawSrc, out string cleanRel, out _))
+                    {
+                        return tag; // External CDN script -> leave untouched
+                    }
+
+                    string resolvedFull;
+                    try
+                    {
+                        resolvedFull = Path.GetFullPath(Path.Combine(fullBaseDir, cleanRel));
+                    }
+                    catch
+                    {
+                        return tag;
+                    }
+
+                    string? jsText = null;
+                    if (openDiskTabs != null)
+                    {
+                        var openMatch = openDiskTabs.FirstOrDefault(t =>
+                            t.Language == "javascript" &&
+                            string.Equals(t.FullPath, resolvedFull, StringComparison.OrdinalIgnoreCase));
+                        if (!string.IsNullOrEmpty(openMatch.FullPath))
+                        {
+                            jsText = openMatch.Content;
+                        }
+                    }
+
+                    jsText ??= SafeReadFileText(resolvedFull);
+                    string displayRel = cleanRel.Replace('\\', '/');
+                    if (jsText == null)
+                    {
+                        return $"<!-- Missing linked script (not on disk): {displayRel} -->";
+                    }
+
+                    bool isModule = Regex.IsMatch(tag, @"\btype\s*=\s*[""']module[""']", RegexOptions.IgnoreCase);
+                    string openTag = isModule ? "<script type=\"module\">" : "<script>";
+                    string safeJs = EscapeClosingScriptTagInJs(jsText);
+                    return $"{openTag}/* Disk Companion: {displayRel} */\n{safeJs}\n</script>";
+                },
+                RegexOptions.IgnoreCase);
         }
 
         string extraHeadInjection = "";
@@ -2089,10 +2910,10 @@ public class MainViewModel : ViewModelBase
 
         if (!string.IsNullOrEmpty(extraHeadInjection))
         {
-            int headIdx = html.IndexOf("<head>", StringComparison.OrdinalIgnoreCase);
-            if (headIdx >= 0)
+            var headMatch = Regex.Match(html, @"<head\b[^>]*>", RegexOptions.IgnoreCase);
+            if (headMatch.Success)
             {
-                html = html.Insert(headIdx + "<head>".Length, extraHeadInjection);
+                html = html.Insert(headMatch.Index + headMatch.Length, extraHeadInjection);
             }
             else
             {
@@ -2100,7 +2921,7 @@ public class MainViewModel : ViewModelBase
             }
         }
 
-        return html;
+        return Base64AssetVault.VirtualizeForPreviewHtml(html);
     }
 
     private static string BuildStatusCardHtml(string title, string subtitle)
@@ -2446,12 +3267,15 @@ public class MainViewModel : ViewModelBase
         AgentTurnBackgroundResult bgResult = await Task.Run(async () =>
         {
             string snapshotBefore = DiffAndPatchService.NormalizeLineEndings(rawBefore);
+            var docVault = Base64AssetVault.VirtualizeDocument(snapshotBefore);
+            string stubbedBefore = docVault.StubbedText;
+            string assetLegend = docVault.BuildSystemPromptLegend();
 
             // Check whether Scoped Team Pipeline should engage for this file & model
             if (applyEdits && targetTabId != null)
             {
                 var modelProfile = await _ollamaClient.GetModelProfileAsync(baseUrl, modelName, ct).ConfigureAwait(false);
-                var structureMap = _structureService.Analyze(snapshotBefore, targetLanguage, targetTabTitle);
+                var structureMap = _structureService.Analyze(stubbedBefore, targetLanguage, targetTabTitle);
 
                 if (ScopedTeamAgentService.ShouldEngageTeamPipeline(
                     settingsSnapshot.AgentPipelineMode,
@@ -2477,11 +3301,20 @@ public class MainViewModel : ViewModelBase
                             promptText,
                             teamGate,
                             uiBridge,
-                            ct).ConfigureAwait(false);
+                            ct,
+                            extraSystemContext: assetLegend).ConfigureAwait(false);
 
-                        if (teamResult.HasCodeEdits && teamResult.ProposedFullContent != snapshotBefore)
+                        string cleanTeamSummary = docVault.PrettifyAssistantExplanation(teamResult.FinalSummaryMessage);
+
+                        if (teamResult.HasCodeEdits && teamResult.ProposedFullContent != stubbedBefore)
                         {
-                            var teamHunks = _diffService.ComputeHunks(turnId, snapshotBefore, teamResult.ProposedFullContent);
+                            string restoredTeamContent = await FinalizeProposedStubbedDocumentAsync(
+                                docVault,
+                                teamResult.ProposedFullContent,
+                                targetTab,
+                                targetLanguage).ConfigureAwait(false);
+
+                            var teamHunks = _diffService.ComputeHunks(turnId, snapshotBefore, restoredTeamContent);
                             if (teamHunks.Count > 0)
                             {
                                 string editorJson = JsonSerializer.Serialize(new
@@ -2490,7 +3323,7 @@ public class MainViewModel : ViewModelBase
                                     tabId = targetTabId,
                                     turnId = turnId,
                                     snapshotBefore = snapshotBefore,
-                                    newContent = teamResult.ProposedFullContent,
+                                    newContent = restoredTeamContent,
                                     hunks = teamHunks
                                 });
 
@@ -2498,9 +3331,9 @@ public class MainViewModel : ViewModelBase
                                     ReachedServer: teamResult.ReachedServer,
                                     Canceled: false,
                                     ErrorMessage: null,
-                                    FinalDisplayMessage: teamResult.FinalSummaryMessage,
+                                    FinalDisplayMessage: cleanTeamSummary,
                                     HasCodeEdits: true,
-                                    ProposedContent: teamResult.ProposedFullContent,
+                                    ProposedContent: restoredTeamContent,
                                     Hunks: teamHunks,
                                     PreSerializedEditorPayload: editorJson);
                             }
@@ -2510,7 +3343,7 @@ public class MainViewModel : ViewModelBase
                             ReachedServer: teamResult.ReachedServer,
                             Canceled: false,
                             ErrorMessage: null,
-                            FinalDisplayMessage: teamResult.FinalSummaryMessage,
+                            FinalDisplayMessage: cleanTeamSummary,
                             HasCodeEdits: false,
                             ProposedContent: snapshotBefore,
                             Hunks: new List<DiffHunk>(),
@@ -2545,8 +3378,8 @@ public class MainViewModel : ViewModelBase
                 }
             }
 
-            string systemInstruction = BuildSystemPrompt(targetTabTitle, targetLanguage, applyEdits);
-            string fullPrompt = BuildContextualUserPrompt(targetTabTitle, targetLanguage, snapshotBefore, promptText, targetTab != null);
+            string systemInstruction = BuildSystemPrompt(targetTabTitle, targetLanguage, applyEdits, assetLegend);
+            string fullPrompt = BuildContextualUserPrompt(targetTabTitle, targetLanguage, stubbedBefore, promptText, targetTab != null);
 
             var rawBuilder = new StringBuilder(4096);
             string latestUiMessage = "Thinking...";
@@ -2687,13 +3520,20 @@ public class MainViewModel : ViewModelBase
                 if (applyEdits &&
                     targetTabId != null &&
                     _diffService.TryExtractProposedContent(
-                        snapshotBefore,
+                        stubbedBefore,
                         finalRaw,
                         editModeEnabled: true,
-                        out string proposedContent,
+                        out string proposedStubbed,
                         out string cleanExplanation))
                 {
-                    var hunks = _diffService.ComputeHunks(turnId, snapshotBefore, proposedContent);
+                    string prettyExplanation = docVault.PrettifyAssistantExplanation(cleanExplanation);
+                    string restoredContent = await FinalizeProposedStubbedDocumentAsync(
+                        docVault,
+                        proposedStubbed,
+                        targetTab,
+                        targetLanguage).ConfigureAwait(false);
+
+                    var hunks = _diffService.ComputeHunks(turnId, snapshotBefore, restoredContent);
                     if (hunks.Count > 0)
                     {
                         string editorJson = JsonSerializer.Serialize(new
@@ -2702,7 +3542,7 @@ public class MainViewModel : ViewModelBase
                             tabId = targetTabId,
                             turnId = turnId,
                             snapshotBefore = snapshotBefore,
-                            newContent = proposedContent,
+                            newContent = restoredContent,
                             hunks = hunks
                         });
 
@@ -2710,9 +3550,9 @@ public class MainViewModel : ViewModelBase
                             ReachedServer: true,
                             Canceled: false,
                             ErrorMessage: null,
-                            FinalDisplayMessage: cleanExplanation,
+                            FinalDisplayMessage: prettyExplanation,
                             HasCodeEdits: true,
-                            ProposedContent: proposedContent,
+                            ProposedContent: restoredContent,
                             Hunks: hunks,
                             PreSerializedEditorPayload: editorJson);
                     }
@@ -2721,7 +3561,7 @@ public class MainViewModel : ViewModelBase
                         ReachedServer: true,
                         Canceled: false,
                         ErrorMessage: null,
-                        FinalDisplayMessage: cleanExplanation,
+                        FinalDisplayMessage: prettyExplanation,
                         HasCodeEdits: false,
                         ProposedContent: snapshotBefore,
                         Hunks: new List<DiffHunk>(),
@@ -2730,7 +3570,7 @@ public class MainViewModel : ViewModelBase
 
                 string display = string.IsNullOrWhiteSpace(finalRaw)
                     ? "(No response returned from model.)"
-                    : finalRaw.Trim();
+                    : docVault.PrettifyAssistantExplanation(finalRaw.Trim());
 
                 return new AgentTurnBackgroundResult(
                     ReachedServer: reachedServer,
@@ -2838,11 +3678,92 @@ public class MainViewModel : ViewModelBase
         ScrollChatToBottom?.Invoke();
     }
 
-    private static string BuildSystemPrompt(string title, string language, bool applyEdits)
+    private async Task<string> FinalizeProposedStubbedDocumentAsync(
+        Base64AssetVault docVault,
+        string proposedStubbed,
+        DocumentTab? targetTab,
+        string targetLanguage)
+    {
+        if (!docVault.HasAssets)
+        {
+            return docVault.RestoreToRealDocument(proposedStubbed, targetLanguage);
+        }
+
+        var duplicated = docVault.DetectDuplicatedAssets(proposedStubbed);
+        var mode = DuplicateBase64ResolutionMode.InlineFullCopies;
+        Dictionary<int, string>? externalLinks = null;
+        HashSet<int>? dedupIndices = null;
+
+        if (duplicated.Count > 0 && PromptDuplicateBase64ResolutionDialog != null)
+        {
+            mode = await Dispatcher.UIThread.InvokeAsync(() =>
+                PromptDuplicateBase64ResolutionDialog(duplicated, targetLanguage)).ConfigureAwait(false);
+
+            dedupIndices = duplicated.Select(d => d.Entry.Index).ToHashSet();
+
+            if (mode == DuplicateBase64ResolutionMode.ExtractToExternalFile && PickSaveAssetFileDialog != null)
+            {
+                externalLinks = new Dictionary<int, string>();
+                string? docDir = !string.IsNullOrWhiteSpace(targetTab?.FilePath)
+                    ? Path.GetDirectoryName(targetTab!.FilePath)
+                    : null;
+
+                foreach (var notice in duplicated)
+                {
+                    string? savedAssetPath = await Dispatcher.UIThread.InvokeAsync(() =>
+                        PickSaveAssetFileDialog(notice.Entry.SuggestedFileName, docDir)).ConfigureAwait(false);
+
+                    if (!string.IsNullOrWhiteSpace(savedAssetPath))
+                    {
+                        try
+                        {
+                            string? assetParent = Path.GetDirectoryName(savedAssetPath);
+                            if (!string.IsNullOrEmpty(assetParent))
+                            {
+                                Directory.CreateDirectory(assetParent);
+                            }
+                            await File.WriteAllBytesAsync(savedAssetPath, notice.Entry.DecodedBytes).ConfigureAwait(false);
+
+                            string linkHref;
+                            if (!string.IsNullOrEmpty(docDir))
+                            {
+                                linkHref = Path.GetRelativePath(docDir, savedAssetPath).Replace('\\', '/');
+                            }
+                            else
+                            {
+                                linkHref = Path.GetFileName(savedAssetPath);
+                            }
+                            externalLinks[notice.Entry.Index] = linkHref;
+                        }
+                        catch
+                        {
+                            // Fall back to keeping asset inline if disk write failed
+                        }
+                    }
+                }
+
+                // If user canceled every file save prompt, fall back to single-file deduplication so file size stays compact
+                if (externalLinks.Count == 0)
+                {
+                    mode = DuplicateBase64ResolutionMode.DeduplicateInFile;
+                }
+            }
+        }
+
+        return docVault.RestoreToRealDocument(
+            proposedStubbed,
+            targetLanguage,
+            mode,
+            externalLinks,
+            dedupIndices);
+    }
+
+    private static string BuildSystemPrompt(string title, string language, bool applyEdits, string assetLegend = "")
     {
         if (!applyEdits || string.IsNullOrEmpty(title))
         {
-            return "You are a concise, helpful local coding assistant inside minK. Answer clearly and directly without fluff.";
+            return "You are a concise, helpful local coding assistant inside minK. Answer clearly and directly without fluff." +
+                   (string.IsNullOrEmpty(assetLegend) ? "" : "\n" + assetLegend);
         }
 
         return $$"""
@@ -2860,7 +3781,7 @@ updated lines
 
 3. Include 1-3 unchanged surrounding lines in SEARCH so each block matches uniquely.
 4. Only if the active file is completely empty or requires a 100% full-file rewrite, output the entire file inside a single ```{{language}} code block.
-5. If the user is only asking a question and does NOT want code modified, answer concisely without any SEARCH/REPLACE blocks.
+5. If the user is only asking a question and does NOT want code modified, answer concisely without any SEARCH/REPLACE blocks.{{assetLegend}}
 """;
     }
 

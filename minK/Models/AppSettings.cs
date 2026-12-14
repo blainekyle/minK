@@ -38,6 +38,12 @@ namespace mink.Models
         public bool ShowPreviewOnStartup { get; set; } = true;
         public bool ShowAgentOnStartup { get; set; } = true;
 
+        // Startup Document Preferences (configured when closing starter demo HTML or via Preferences)
+        public bool HasConfiguredStartupDocument { get; set; } = false;
+        public string StartupDocumentMode { get; set; } = "demo"; // "demo", "blank_html", "blank_type", "custom_file"
+        public string StartupBlankTypeKey { get; set; } = "markdown";
+        public string StartupCustomFilePath { get; set; } = "";
+
         // Scoped Team Agent & Thermal Management Preferences
         public string AgentPipelineMode { get; set; } = "auto"; // "auto", "single", "team"
         public bool ThermalGuardEnabled { get; set; } = false;
@@ -75,6 +81,10 @@ namespace mink.Models
             DefaultLivePreview = DefaultLivePreview,
             ShowPreviewOnStartup = ShowPreviewOnStartup,
             ShowAgentOnStartup = ShowAgentOnStartup,
+            HasConfiguredStartupDocument = HasConfiguredStartupDocument,
+            StartupDocumentMode = StartupDocumentMode ?? "demo",
+            StartupBlankTypeKey = StartupBlankTypeKey ?? "markdown",
+            StartupCustomFilePath = StartupCustomFilePath ?? "",
             AgentPipelineMode = AgentPipelineMode,
             ThermalGuardEnabled = ThermalGuardEnabled,
             ThermalPauseCelsius = ThermalPauseCelsius,

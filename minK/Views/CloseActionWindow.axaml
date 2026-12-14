@@ -1,0 +1,57 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="mink.Views.CloseActionWindow"
+        Title="Close — minK"
+        Icon="/Assets/mink.ico"
+        Width="445"
+        Height="210"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#1E1E1E"
+        Foreground="#CCCCCC">
+
+    <Grid RowDefinitions="*,Auto" Margin="20,18,20,18">
+        <StackPanel Grid.Row="0" Spacing="10">
+            <TextBlock x:Name="HeadingText"
+                       Text="Close minK?"
+                       FontSize="15.5"
+                       FontWeight="SemiBold"
+                       Foreground="#F0F4F8"
+                       TextWrapping="Wrap" />
+
+            <TextBlock x:Name="BodyText"
+                       Text="Closing the only open tab will exit minK."
+                       FontSize="12.5"
+                       Foreground="#A8B0BC"
+                       TextWrapping="Wrap" />
+        </StackPanel>
+
+        <StackPanel Grid.Row="1"
+                    Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    Spacing="8"
+                    Margin="0,14,0,0">
+            <Button x:Name="CancelBtn"
+                    Classes="toolbar-btn"
+                    Content="Cancel"
+                    IsCancel="True"
+                    Padding="13,6"
+                    Background="#2D2D30"
+                    Click="OnCancelClick" />
+            <Button x:Name="DiscardBtn"
+                    Classes="danger-btn"
+                    Content="Close minK"
+                    Padding="13,6"
+                    FontSize="12"
+                    Click="OnDiscardOrCloseClick" />
+            <Button x:Name="SaveBtn"
+                    Classes="accent-btn"
+                    Content="Save &amp; Close minK"
+                    IsDefault="True"
+                    IsVisible="False"
+                    Padding="14,6"
+                    FontSize="12"
+                    Click="OnSaveAndProceedClick" />
+        </StackPanel>
+    </Grid>
+</Window>

@@ -4,6 +4,7 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Microsoft.Web.WebView2.Core;
+using mink.Services;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -16,6 +17,7 @@ namespace mink.Controls
     public class PlatformWebView : NativeControlHost, IWebSurface
     {
         private static Task<CoreWebView2Environment>? _sharedEnvTask;
+        private static bool _usingDedicatedInstanceProfile;
         private static readonly object _envLock = new();
 
         private IntPtr _childHwnd;
@@ -42,16 +44,28 @@ namespace mink.Controls
             PropertyChanged += OnControlPropertyChanged;
         }
 
-        private static Task<CoreWebView2Environment> GetSharedEnvironmentAsync()
+        private static Task<CoreWebView2Environment> GetSharedEnvironmentAsync(bool forceDedicatedInstanceProfile = false)
         {
             lock (_envLock)
             {
+                if (forceDedicatedInstanceProfile && !_usingDedicatedInstanceProfile)
+                {
+                    _usingDedicatedInstanceProfile = true;
+                    _sharedEnvTask = null;
+                }
+
                 if (_sharedEnvTask == null || _sharedEnvTask.IsFaulted)
                 {
-                    string userDataDir = Path.Combine(
+                    string baseRoot = Path.Combine(
                         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                        "minK",
-                        "ChromiumData");
+                        "minK");
+
+                    CleanupStaleInstanceProfiles(Path.Combine(baseRoot, "ChromiumData-Instances"));
+
+                    string userDataDir = (_usingDedicatedInstanceProfile || Program.IsDedicatedInstance)
+                        ? Path.Combine(baseRoot, "ChromiumData-Instances", $"pid-{Environment.ProcessId}")
+                        : Path.Combine(baseRoot, "ChromiumData");
+
                     Directory.CreateDirectory(userDataDir);
 
                     var options = new CoreWebView2EnvironmentOptions(
@@ -63,6 +77,40 @@ namespace mink.Controls
                         options: options);
                 }
                 return _sharedEnvTask;
+            }
+        }
+
+        private static void CleanupStaleInstanceProfiles(string instancesRoot)
+        {
+            try
+            {
+                if (!Directory.Exists(instancesRoot)) return;
+                int selfPid = Environment.ProcessId;
+                foreach (string dir in Directory.GetDirectories(instancesRoot, "pid-*"))
+                {
+                    string folderName = Path.GetFileName(dir);
+                    if (int.TryParse(folderName.AsSpan(4), out int pid) && pid != selfPid)
+                    {
+                        bool alive = false;
+                        try
+                        {
+                            using var p = System.Diagnostics.Process.GetProcessById(pid);
+                            alive = !p.HasExited;
+                        }
+                        catch
+                        {
+                            alive = false;
+                        }
+
+                        if (!alive)
+                        {
+                            try { Directory.Delete(dir, recursive: true); } catch { }
+                        }
+                    }
+                }
+            }
+            catch
+            {
             }
         }
 
@@ -104,6 +152,7 @@ namespace mink.Controls
                 {
                     _webView.WebMessageReceived -= OnCoreWebMessageReceived;
                     _webView.NavigationCompleted -= OnCoreNavigationCompleted;
+                    _webView.WebResourceRequested -= OnCoreWebResourceRequested;
                     _webView = null;
                 }
 
@@ -136,7 +185,18 @@ namespace mink.Controls
                 var env = await GetSharedEnvironmentAsync();
                 if (_isDestroyed || hwnd == IntPtr.Zero) return;
 
-                var controller = await env.CreateCoreWebView2ControllerAsync(hwnd);
+                CoreWebView2Controller controller;
+                try
+                {
+                    controller = await env.CreateCoreWebView2ControllerAsync(hwnd);
+                }
+                catch (COMException)
+                {
+                    // Primary ChromiumData profile is in use by another minK window/instance -> switch to per-process profile
+                    env = await GetSharedEnvironmentAsync(forceDedicatedInstanceProfile: true);
+                    if (_isDestroyed || hwnd == IntPtr.Zero) return;
+                    controller = await env.CreateCoreWebView2ControllerAsync(hwnd);
+                }
                 if (_isDestroyed)
                 {
                     controller.Close();
@@ -153,6 +213,8 @@ namespace mink.Controls
                 _webView.Settings.IsZoomControlEnabled = AllowBrowserZoom;
                 _webView.WebMessageReceived += OnCoreWebMessageReceived;
                 _webView.NavigationCompleted += OnCoreNavigationCompleted;
+                _webView.AddWebResourceRequestedFilter("https://mink.b64/*", CoreWebView2WebResourceContext.All);
+                _webView.WebResourceRequested += OnCoreWebResourceRequested;
 
                 if (EnableInspectInCodeMenu)
                 {
@@ -230,6 +292,26 @@ namespace mink.Controls
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"[PlatformWebView] Initialization error: {ex.Message}");
+            }
+        }
+
+        private void OnCoreWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
+        {
+            try
+            {
+                if (_webView != null && Base64PreviewAssetRegistry.TryResolve(e.Request?.Uri, out var asset))
+                {
+                    var stream = new MemoryStream(asset.Bytes, writable: false);
+                    string headers =
+                        $"Content-Type: {asset.MimeType}\r\n" +
+                        "Cache-Control: public, max-age=31536000, immutable\r\n" +
+                        "Access-Control-Allow-Origin: *";
+                    e.Response = _webView.Environment.CreateWebResourceResponse(stream, 200, "OK", headers);
+                }
+            }
+            catch
+            {
+                // Fall back to default WebView2 handling on stream failure
             }
         }
 
